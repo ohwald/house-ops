@@ -92,6 +92,12 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
     let currentTileLayer = null;
     let currentOverlayLayer = null;
     let usingWGS84 = false;        // Google 底图 = WGS-84，标记/圆圈/路径需从 GCJ-02 重投影
+    // 显示坐标统一入口：输入/输出均为 [lat, lng]（Leaflet 顺序）；gcj02ToWgs84 本身是 (lng,lat)→[lng,lat]。
+    function dispLatLng(lat, lng) {
+      if (!usingWGS84) return [lat, lng];
+      const [wLng, wLat] = gcj02ToWgs84(lng, lat);
+      return [wLat, wLng];
+    }
     let googleErrorNotified = false; // Google 瓦片加载失败只提示一次
 
     // 演示样例数据（深度融入政策、历史成交走势、规划分析与事实甄别）
@@ -896,7 +902,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       setCommuteSwitchAvail(true);
       const [workLat, workLng] = a.coords;
       // Google 底图（WGS-84）下重投影工作锚点；高德底图用 GCJ-02 原始坐标
-      const [dispLat, dispLng] = usingWGS84 ? gcj02ToWgs84(workLng, workLat) : [workLat, workLng];
+      const [dispLat, dispLng] = dispLatLng(workLat, workLng);
 
       const briefcase = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>';
       const html = '<div class="marker-work"><span class="work-dot">' + briefcase + '</span>' + a.label + '</div>';
@@ -932,7 +938,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       }
 
       // Google 底图（WGS-84）下重投影；演示坐标本身按 GCJ-02 录入
-      const pt = p => (usingWGS84 ? gcj02ToWgs84(p[1], p[0]) : p);
+      const pt = p => dispLatLng(p[0], p[1]);
 
       // 在建21号线走向示意（实线 + 站点圆点）
       const metroPath = [
@@ -1014,7 +1020,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
         }
         h._gcj = [lat, lng];
         // Google 底图（WGS-84 瓦片）需要重投影；高德底图直接用 GCJ-02 原始坐标
-        const [dispLat, dispLng] = usingWGS84 ? gcj02ToWgs84(lng, lat) : [lat, lng];
+        const [dispLat, dispLng] = dispLatLng(lat, lng);
         h._latlng = [dispLat, dispLng];
 
         const d = h.decision;
