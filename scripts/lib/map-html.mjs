@@ -6,6 +6,7 @@ import { PAGE_CSS } from './map-tokens.mjs';
 import { DEMO_HOUSES } from './map-demo.mjs';
 import { PAGE_SCRIPT } from './map-page.mjs';
 import { PROFILE_FIELDS } from './profile.mjs';
+import { transformScript } from './geo-transform.mjs';
 
 export function renderMapHtml({ initialData }) {
   const jsonString = JSON.stringify(initialData).replace(/</g, '\\u003c');
@@ -47,17 +48,17 @@ export function renderMapHtml({ initialData }) {
       </div>
       <div class="stat-pill active" id="pill-rec" onclick="setDecisionFilter('rec')">
         <div class="stat-dot dot-green"></div>
-        <span>第一梯队</span>
+        <span>优先推荐</span>
         <strong id="stat-rec">0</strong>
       </div>
       <div class="stat-pill" id="pill-cond" onclick="setDecisionFilter('cond')">
         <div class="stat-dot dot-yellow"></div>
-        <span>备选对照</span>
+        <span>备选</span>
         <strong id="stat-cond">0</strong>
       </div>
       <div class="stat-pill" id="pill-pass" onclick="setDecisionFilter('pass')">
         <div class="stat-dot dot-red"></div>
-        <span>高代价/硬伤</span>
+        <span>有硬伤</span>
         <strong id="stat-pass">0</strong>
       </div>
     </div>
@@ -66,19 +67,27 @@ export function renderMapHtml({ initialData }) {
 
     <div class="header-actions">
       <!-- 底图切换下拉 (国内高速免Key直连，支持建筑小区细化与实景卫星) -->
-      <select class="basemap-select" id="select-basemap" onchange="switchBasemap(this.value)">
-        <option value="amap_dark">高德极简暗黑 (推荐·秒开)</option>
-        <option value="amap_vector">高德街道详图 (含建筑小区)</option>
-        <option value="amap_satellite">高德卫星实景 (航拍+路网)</option>
-        <option value="geoq_dark">智图极简灰蓝 (免Key)</option>
-      </select>
+      <div style="display:flex; flex-direction:column;">
+        <select class="basemap-select" id="select-basemap" onchange="switchBasemap(this.value)">
+          <option value="amap_dark">高德极简暗黑 (推荐·秒开)</option>
+          <option value="amap_vector">高德街道详图 (含建筑小区)</option>
+          <option value="amap_satellite">高德卫星实景 (航拍+路网)</option>
+          <option value="geoq_dark">智图极简灰蓝 (免Key)</option>
+          <option value="google_road">Google 街道图 (需可访问 Google)</option>
+          <option value="google_satellite">Google 卫星实景 (需可访问 Google)</option>
+        </select>
+        <span style="font-size:0.6rem; color:var(--text-tertiary); margin-top:2px;">Google 底图需可访问 Google 网络</span>
+      </div>
 
+      <button class="btn" id="btn-community-view" onclick="openCommunityModal()">
+        <span>🏘 小区分析</span>
+      </button>
       <button class="btn" id="btn-toggle-demo" onclick="toggleDemoData()">
         <span>✨ 演示数据</span>
       </button>
       <button class="btn" onclick="openProfileDrawer()">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y2="12" y2="3"/><line x1="1" x2="7" y1="14" y2="14"/><line x1="9" x2="15" y1="8" y2="8"/><line x1="17" x2="23" y1="16" y2="16"/></svg>
-        <span>调整购房需求画像</span>
+        <span>调整购房需求</span>
       </button>
     </div>
   </header>
@@ -89,7 +98,7 @@ export function renderMapHtml({ initialData }) {
     <aside class="sidebar" id="sidebar">
       <div class="filter-panel" id="filter-panel">
         <div class="panel-header">
-          <div class="panel-title">🎯 方案过滤与专业图层</div>
+          <div class="panel-title">🎯 筛选与地图图层</div>
           <button class="btn" style="padding:3px 9px; font-size:0.72rem;" onclick="toggleFilterPanel()">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
             收起
@@ -99,12 +108,12 @@ export function renderMapHtml({ initialData }) {
           <!-- 最低 Global 门槛（滑杆） -->
           <div class="filter-group">
             <div class="filter-label">
-              <span>最低 Global 门槛</span>
+              <span>最低评分</span>
               <span class="val" id="val-score-floor" style="color:var(--green); text-transform:none; letter-spacing:0;">不限</span>
             </div>
             <input type="range" class="score-slider" id="score-slider" min="0" max="5" step="0.1" value="0"
                    oninput="setScoreFloor(this.value)">
-            <div class="slider-note">低于排除线自动一票否决剔除（硬性 DQ）</div>
+            <div class="slider-note">低于排除线的房源会自动隐藏</div>
           </div>
 
           <!-- 楼层段 -->
@@ -119,21 +128,21 @@ export function renderMapHtml({ initialData }) {
 
           <!-- 专业图层开关 -->
           <div class="switch-row" onclick="toggleIsochrone()">
-            <div class="switch-label" id="commute-switch-label">通勤圈（等时线 60/90min）</div>
+            <div class="switch-label" id="commute-switch-label">通勤圈（约 60/90 分钟）</div>
             <div class="switch-box active" id="switch-commute-box">
               <div class="switch-dot"></div>
             </div>
           </div>
 
           <div class="switch-row" onclick="togglePlanningLayer()">
-            <div class="switch-label">规划图层（在建轨交 · 产业核）</div>
+            <div class="switch-label">规划图层（在建地铁 · 产业园区）</div>
             <div class="switch-box active-purple" id="switch-planning-box">
               <div class="switch-dot"></div>
             </div>
           </div>
 
           <div class="switch-row" onclick="toggleExcludeRejected()">
-            <div class="switch-label">排除高代价/硬伤房源</div>
+            <div class="switch-label">隐藏有硬伤不推荐的房源</div>
             <div class="switch-box active" id="switch-exclude-box">
               <div class="switch-dot"></div>
             </div>
@@ -219,16 +228,16 @@ export function renderMapHtml({ initialData }) {
 
     <!-- 折叠展开按钮（侧栏收起时浮现） -->
     <button class="panel-toggle-btn" id="btn-toggle-panel" onclick="toggleFilterPanel()" style="display:none;">
-      ☰ 方案筛选与图层
+      ☰ 筛选与图层
     </button>
 
     <!-- 地图图例（Screen 01：左下角） -->
     <div class="map-legend" id="map-legend">
-      <div class="lg-row"><span class="lg-dot g"></span>第一梯队（可约看）</div>
-      <div class="lg-row"><span class="lg-dot y"></span>备选对照（待验真）</div>
-      <div class="lg-row"><span class="lg-dot r"></span>高代价 / 硬伤</div>
-      <div class="lg-row"><span class="lg-line"></span>在建轨交（规划图层）</div>
-      <div class="lg-row"><span class="lg-ring"></span>通勤圈（等时线）</div>
+      <div class="lg-row"><span class="lg-dot g"></span>优先推荐（可约看）</div>
+      <div class="lg-row"><span class="lg-dot y"></span>备选（待验真）</div>
+      <div class="lg-row"><span class="lg-dot r"></span>有硬伤不推荐</div>
+      <div class="lg-row"><span class="lg-line"></span>在建地铁（规划图层）</div>
+      <div class="lg-row"><span class="lg-ring"></span>通勤圈</div>
     </div>
 
     <!-- 悬浮对比按钮（从详情卡「加入对比」累计，≥1 套时出现） -->
@@ -292,7 +301,7 @@ export function renderMapHtml({ initialData }) {
       <!-- 支柱一：政策解读与交易成本 -->
       <div class="detail-card-section" id="sec-policy">
         <div class="sec-toggle" onclick="this.parentElement.classList.toggle('open')">
-          <div class="section-headline">🏛️ 当地政策解读与全口径税费</div>
+          <div class="section-headline">🏛️ 当地政策与税费</div>
           <span class="sec-chevron">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </span>
@@ -306,7 +315,7 @@ export function renderMapHtml({ initialData }) {
       <!-- 支柱二：历史成交与抗跌性走势（默认展开） -->
       <div class="detail-card-section open" id="sec-trend">
         <div class="sec-toggle" onclick="this.parentElement.classList.toggle('open')">
-          <div class="section-headline">📉 历史成交走势与折价弹性</div>
+          <div class="section-headline">📉 历史成交与议价空间</div>
           <span class="sec-chevron">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </span>
@@ -321,7 +330,7 @@ export function renderMapHtml({ initialData }) {
       <!-- 支柱三：城市规划与空间变量 -->
       <div class="detail-card-section" id="sec-planning">
         <div class="sec-toggle" onclick="this.parentElement.classList.toggle('open')">
-          <div class="section-headline">🏗️ 城市空间规划与未来变量</div>
+          <div class="section-headline">🏗️ 城市规划与未来变化</div>
           <span class="sec-chevron">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </span>
@@ -348,7 +357,7 @@ export function renderMapHtml({ initialData }) {
       <!-- 中立得失权衡总结 -->
       <div class="detail-card-section" id="sec-tradeoff" style="border-color:rgba(56, 189, 248, 0.4);">
         <div class="sec-toggle" onclick="this.parentElement.classList.toggle('open')">
-          <div class="section-headline" style="color:#38bdf8;">⚖️ 方案利弊权衡推演</div>
+          <div class="section-headline" style="color:#38bdf8;">⚖️ 利弊权衡</div>
           <span class="sec-chevron">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </span>
@@ -394,11 +403,29 @@ export function renderMapHtml({ initialData }) {
     </div>
   </div>
 
+  <!-- 小区分析弹窗（先小区客观面 → 房型段 → 标的；复用对比弹窗的遮罩与容器样式） -->
+  <div class="compare-modal-mask" id="community-modal-mask" onclick="closeCommunityModal(event)">
+    <div class="compare-modal-content" onclick="event.stopPropagation()">
+      <div class="compare-modal-header">
+        <div>
+          <div class="compare-modal-title">小区分析 · 意向追踪</div>
+          <div class="compare-modal-sub">先看小区整体情况（建成年代/权属/在售量/冷热）→ 房型段 → 标的 · 数据来自关注清单与已评估报告</div>
+        </div>
+        <button class="icon-btn" onclick="closeCommunityModal()" aria-label="关闭小区分析">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="compare-modal-body">
+        <div id="community-modal-body"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- 需求调整抽屉 (Profile Drawer) -->
   <div class="drawer-mask" id="drawer-mask" onclick="closeProfileDrawer()"></div>
   <div class="drawer" id="profile-drawer">
     <div class="drawer-header">
-      <div class="drawer-title">⚙️ 调整购房需求画像</div>
+      <div class="drawer-title">⚙️ 调整购房需求</div>
       <button class="btn" onclick="closeProfileDrawer()">✕</button>
     </div>
     <div class="drawer-body">
@@ -432,7 +459,7 @@ export function renderMapHtml({ initialData }) {
       <div class="form-group">
         <label class="form-label">坚守最高价 (Walk-away 万元)</label>
         <input type="number" class="form-input" id="p-price-walkaway">
-        <div class="form-help">超过此价格直接触发硬性 DQ 淘汰</div>
+        <div class="form-help">超过这个价就直接不考虑</div>
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
@@ -453,7 +480,7 @@ export function renderMapHtml({ initialData }) {
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
         <div class="form-group">
-          <label class="form-label">深挖门槛分 (Deep-dive)</label>
+          <label class="form-label">深挖门槛分（值得详细调研）</label>
           <input type="number" step="0.1" class="form-input" id="p-threshold-deep">
         </div>
         <div class="form-group">
@@ -481,6 +508,7 @@ export function renderMapHtml({ initialData }) {
     const INITIAL_DATA = ${jsonString};
     const DEMO_HOUSES = ${DEMO_JSON}
     const PROFILE_FIELDS = ${PROFILE_FIELDS_JSON};
+${transformScript()}
 ${PAGE_SCRIPT}
   </script>
 </body>

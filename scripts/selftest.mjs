@@ -532,6 +532,47 @@ eq('conclusion 未知回原值', conclusionLabel('mystery'), 'mystery');
     PROFILE_FIELDS.every(f => (Array.isArray(f.form) ? f.form : f.form ? [f.form] : []).every(id => html.includes(`id="${id}"`))), true);
   has('详情卡有盘口趋势行（m-trend-line）', html.includes('id="m-trend-line"'), true);
   has('温度不再经页面查找表（label 服务端预计算，页面无 TREND_TEMP_LABEL）', !html.includes('TREND_TEMP_LABEL'), true);
+
+  // ---------- UI 文案守卫（docs/ui-copy.md）：内部术语不得出现在用户可见文案 ----------
+  // 只扫可见文案节点：剔除 <script>（数据字段名如 hard_dq_hit、score_global 属于 payload，不是文案）、
+  // <style> 与 HTML 注释。
+  const visibleCopy = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const BANNED_COPY = [
+    [/GLOBAL/i, 'GLOBAL'], [/hard_dq/i, 'hard_dq'], [/\bDQ\b/, 'DQ'],
+    [/provenance/i, 'provenance'], [/Machine Summary/, 'Machine Summary'],
+    [/SoT\b/, 'SoT'], [/ADR-/, 'ADR-'],
+    // AI 味套话（ai-tell 实测可抓的词类，2026-12-06 试用结论：直接吸收进正则守卫，不引入 Python 运行时）
+    [/赋能/, '套话:赋能'], [/闭环/, '套话:闭环'], [/至关重要/, '套话:至关重要'],
+    [/综上所述/, '套话:综上所述'], [/一站式/, '套话:一站式'], [/理想家园/, '套话:理想家园'],
+  ];
+  for (const [re, label] of BANNED_COPY) {
+    has(`地图可见文案无内部术语 ${label}`, !re.test(visibleCopy), true);
+  }
+  has('地图可见文案确有中文界面（防守卫空转）', /筛选与地图图层/.test(visibleCopy) && /优先推荐/.test(visibleCopy), true);
+}
+
+// ---------- 坐标转换（geo-transform.mjs：GCJ-02 ↔ WGS-84，Google 底图重投影的底座） ----------
+{
+  const { gcj02ToWgs84, wgs84ToGcj02, transformScript } = await import('./lib/geo-transform.mjs');
+  // 已知点：上海人民广场附近 GCJ-02（与画像示例 work_location_coords 同一点位）
+  const [lng, lat] = [121.4737, 31.2304];
+  const [wLng, wLat] = gcj02ToWgs84(lng, lat);
+  const [rLng, rLat] = wgs84ToGcj02(wLng, wLat);
+  const meters = (aLng, aLat, bLng, bLat) => {
+    const mPerDegLat = 111320, mPerDegLng = 111320 * Math.cos(lat * Math.PI / 180);
+    return Math.hypot((aLng - bLng) * mPerDegLng, (aLat - bLat) * mPerDegLat);
+  };
+  const rtErr = meters(lng, lat, rLng, rLat);
+  has(`GCJ→WGS 往返误差 < 5m（实际 ${rtErr.toFixed(3)}m）`, rtErr < 5, true);
+  // GCJ-02 相对 WGS-84 的偏移应符合国内典型量级（几十到几百米，不能是 0 或离谱值）
+  const offset = meters(lng, lat, wLng, wLat);
+  has(`GCJ-WGS 偏移量级合理（实际 ${offset.toFixed(1)}m）`, offset > 10 && offset < 1000, true);
+  // 页面注入源码包含全部转换函数（浏览器侧与 Node 侧同一实现）
+  const js = transformScript();
+  has('transformScript 含正逆向转换函数', js.includes('function gcj02ToWgs84') && js.includes('function wgs84ToGcj02'), true);
 }
 
 // ---------- profile 契约（C4：键表驱动 parse/update 对称 + 往返 golden） ----------
