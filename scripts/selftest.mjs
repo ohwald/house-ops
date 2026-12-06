@@ -573,6 +573,13 @@ eq('conclusion 未知回原值', conclusionLabel('mystery'), 'mystery');
   // 页面注入源码包含全部转换函数（浏览器侧与 Node 侧同一实现）
   const js = transformScript();
   has('transformScript 含正逆向转换函数', js.includes('function gcj02ToWgs84') && js.includes('function wgs84ToGcj02'), true);
+  // 防回归（PR#38 marker 消失 bug）：gcj02ToWgs84 是 (lng,lat)→[lng,lat]，Leaflet 要 [lat,lng]。
+  // 页面侧必须统一走 dispLatLng 换序包装，禁止任何调用点直接把返回值当 [lat,lng] 解构。
+  const { PAGE_SCRIPT } = await import('./lib/map-page.mjs');
+  has('地图页定义 dispLatLng 换序包装', /function dispLatLng\(lat, lng\)/.test(PAGE_SCRIPT), true);
+  const outsideCalls = (PAGE_SCRIPT.match(/gcj02ToWgs84\(/g) || []).length
+    - ((PAGE_SCRIPT.match(/function dispLatLng\(lat, lng\) \{[\s\S]*?\n    \}/) || [''])[0].match(/gcj02ToWgs84\(/g) || []).length;
+  has('gcj02ToWgs84 仅在 dispLatLng 内调用（lat/lng 换序唯一入口）', outsideCalls === 0, true);
 }
 
 // ---------- profile 契约（C4：键表驱动 parse/update 对称 + 往返 golden） ----------
