@@ -11,7 +11,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { collectReports, parseWatchlist, effectiveProvenance, num, loadTrendSnapshot } from './lib/data.mjs';
+import { collectReports, parseWatchlist, parseCommunityIntents, effectiveProvenance, num, loadTrendSnapshot } from './lib/data.mjs';
 import { parseProfile } from './lib/profile.mjs';
 import { loadGeoCache } from './lib/geo.mjs';
 import { decide, isUserExcluded } from './lib/decision.mjs';
@@ -65,9 +65,11 @@ async function loadFullData() {
     geoCache = await loadGeoCache(join(ROOT, 'data', '.geo-cache.json'));
   }
 
-  const [reports, watchlist, rawProfile, trendInfo] = await Promise.all([
+  const [reports, watchlist, intents, rawProfile, trendInfo] = await Promise.all([
     collectReports(join(ROOT, 'reports')),
     parseWatchlist(join(ROOT, 'data', 'watchlist.md')),
+    // 小区意向 + 房型段（追踪单元=小区内部房型段，见 modes/_custom.md；缺失降级为空数组）
+    parseCommunityIntents(join(ROOT, 'data', 'watchlist.md')),
     readFile(PROFILE_PATH, 'utf8').catch(() => ''),
     // 趋势快照（第三数据源，ADR-0003/0004）：缺失/过期由 attachTrendToHouses 降级（不渲染温度），不崩溃
     loadTrendSnapshot(join(ROOT, 'data', 'trend')),
@@ -104,9 +106,34 @@ async function loadFullData() {
     .map(h => ({ ...h, decision: decide(h) }))
     .map(h => attachTrendToHouses([h], trendInfo)[0]);
 
+  // 小区分析层（先小区客观面 → 房型段 → 标的）：给每个意向小区挂已评估标的、客观面与温度读数。
+  // 客观面只来自报告实采字段（建成年代/权属类型）；温度经 attachTrendToHouses 统一口径（过期→null）。
+  const enrichedIntents = (intents || []).map(ci => {
+    const houses = mergedReports.filter(r =>
+      ci.linkedNos.includes(String(r.report_no)) || (r.community && r.community.includes(ci.name)));
+    const t = attachTrendToHouses([{ community: ci.name }], trendInfo)[0];
+    const uniq = arr => [...new Set(arr.filter(v => v != null && v !== ''))];
+    return {
+      ...ci,
+      builtYears: uniq(houses.map(h => h.built_year)),
+      propTypes: uniq(houses.map(h => h.type)),
+      trend: t.trend_label
+        ? { temp: t.trend_temp, label: t.trend_label, right: t.trend_right, events: t.trend_events }
+        : null,
+      houses: houses.map(h => ({
+        report_no: h.report_no, community: h.community, district: h.district,
+        total_price_wan: h.total_price_wan ?? null, area_sqm: h.area_sqm ?? null,
+        unit_price: h.unit_price ?? null, score_global: h.score_global ?? null,
+        decision: h.decision, authenticity: h.authenticity,
+        watchlist_note: h.watchlist_note || '', trend_label: h.trend_label ?? null,
+      })),
+    };
+  });
+
   return {
     reports: mergedReports,
     watchlist: watchlist || [],
+    intents: enrichedIntents,
     trendMeta,
     // 工作锚点由画像驱动（buyer.work_location_coords = [经度, 纬度]，intake 采集或地图页写入）；
     // 未设置时地图不绘制锚点与通勤圈，不内置任何默认位置

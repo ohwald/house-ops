@@ -13,7 +13,7 @@ import { join, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { collectReports, parseWatchlist, readReportDetail, num } from './lib/data.mjs';
+import { collectReports, parseWatchlist, parseCommunityIntents, readReportDetail, num } from './lib/data.mjs';
 
 // ink 的依赖链（string-width）用到了 RegExp 的 v flag，Node 18 上一加载就是 SyntaxError。
 // 所以这里必须动态 import：静态 import 会在版本检查之前就把进程炸掉，用户只看到一段看不懂的堆栈。
@@ -117,13 +117,15 @@ const WATCHLIST_COMPARATORS = {
 
 // ---------- 数据加载 ----------
 async function loadData() {
-  const [reports, watchlist] = await Promise.all([
+  const [reports, watchlist, intents] = await Promise.all([
     collectReports(join(ROOT, 'reports')),
     parseWatchlist(join(ROOT, 'data', 'watchlist.md')),
+    // 小区意向 + 房型段（追踪单元=小区内部房型段；缺失降级为空数组，不崩溃）
+    parseCommunityIntents(join(ROOT, 'data', 'watchlist.md')),
   ]);
   // 默认按综合评分降序（高分在先）；TUI 内 p 键切换经 displayWatchlist 用同一张比较器表
   const sortedWatchlist = [...(watchlist ?? [])].sort(WATCHLIST_COMPARATORS.score);
-  return { reports, watchlist: sortedWatchlist, loadedAt: new Date() };
+  return { reports, watchlist: sortedWatchlist, intents: intents ?? [], loadedAt: new Date() };
 }
 
 // ---------- 样式与辅助 ----------
@@ -243,8 +245,38 @@ function ReportViewer({ reportDetail, reportMeta, scrollOffset, totalLines }) {
   ]);
 }
 
-// ---------- 主控制台视图 (List View) ----------
-function MainView({ data, selectedIndex, flashMessage, sortMode = 'score' }) {
+// ---------- 主控制台视图 (List View，含小区视图节) ----------
+// ---------- 小区视图（意向小区 → 房型段 → 标的；追踪单元=小区内部房型段，见 modes/_custom.md） ----------
+function CommunityView({ data }) {
+  const intents = data.intents || [];
+  if (!intents.length) return dim('  （关注清单里还没有意向小区——让 agent 登记即可）');
+  const byNo = new Map((data.watchlist || []).map(r => [r.no, r]));
+  return h(Box, { flexDirection: 'column' }, intents.map(ci =>
+    h(Box, { key: ci.name, flexDirection: 'column', marginBottom: 1 }, [
+      h(Box, { key: 'head' }, [
+        h(Text, { bold: true, color: 'cyan' }, `▸ ${ci.name} `),
+        dim(`${ci.area || ''} · ${ci.status || ''} · 节奏 ${ci.cadence || '—'} · 触发 ${ci.rules || '—'}`),
+      ]),
+      ci.range ? h(Text, { key: 'range', color: 'gray' }, `  认可区间: ${ci.range}`) : null,
+      ...ci.segments.map((s, i) => h(Box, { key: 'seg' + i, marginLeft: 2 }, [
+        h(Text, { key: 's', color: 'magenta' }, `· ${s.layout} ${s.areaBand} ${s.floorBand} ${s.orientation}`),
+        s.count ? h(Text, { key: 'c' }, `  ${s.count}`) : null,
+        s.dealNote ? h(Text, { key: 'd', color: 'green' }, `  💰 ${s.dealNote}`) : null,
+        s.note ? dim(`  ${s.note}`) : null,
+      ])),
+      ...ci.linkedNos.map(no => {
+        const r = byNo.get(no);
+        return h(Box, { key: 'h' + no, marginLeft: 2 }, [
+          h(Text, { key: 'n' }, `↳ ${no} ${r ? r.community : ''} `),
+          r ? h(Text, { key: 'p', color: scoreColor(num(r.score)) }, `${r.price}万 评分${r.score ?? '—'} `) : dim('（暂无清单记录）'),
+          r ? dim(trunc(r.note, 44)) : null,
+        ]);
+      }),
+    ])
+  ));
+}
+
+function MainView({ data, selectedIndex, flashMessage, sortMode = 'score', communityOnly = false }) {
   if (!data || !data.loadedAt) return dim(' 载入中…');
   const { reports = [], watchlist = [], loadedAt } = data;
   const date = loadedAt instanceof Date
@@ -260,18 +292,25 @@ function MainView({ data, selectedIndex, flashMessage, sortMode = 'score' }) {
   return h(Box, { flexDirection: 'column' }, [
     h(Box, { key: 'head', marginBottom: 1 },
       h(Text, { bold: true, color: 'magenta' }, 'house-ops 购房操作台'),
-      dim(`  ${date}  ·  评估报告 ${reports.length} 份 · 候选 ${watchlist.length} 套 · 均分 ${avg}`, 'sub')),
+      dim(`  ${date}  ·  评估报告 ${reports.length} 份 · 候选 ${watchlist.length} 套 · 意向小区 ${(data.intents || []).length} 个 · 均分 ${avg}`, 'sub')),
 
+    h(Box, { key: 'comm', flexDirection: 'column', marginBottom: 1 },
+      sectionTitle('小区意向 · 房型段追踪（c 切换整页小区视图）'),
+      h(CommunityView, { data })),
+
+    communityOnly ? null :
     h(Box, { key: 'wl', flexDirection: 'column', marginBottom: 1 },
       sectionTitle(`关注清单 [${sortLabels[sortMode] || '综合评分'}] (上下移动)`),
       watchlist.length
         ? h(WatchTable, { rows: watchlist, selectedIndex })
         : dim('  （还没有候选房源）')),
 
+    communityOnly ? null :
     h(Box, { key: 'hist', flexDirection: 'column', marginBottom: 1 },
       sectionTitle('综合评分分布'),
       scores.length ? h(Histogram, { scores }) : dim('  （还没有评分）')),
 
+    communityOnly ? null :
     h(Box, { key: 'top', flexDirection: 'column', marginBottom: 1 },
       sectionTitle('Top 高分房源'),
       top.length
@@ -290,7 +329,7 @@ function MainView({ data, selectedIndex, flashMessage, sortMode = 'score' }) {
 
     // 快捷键底栏
     h(Box, { key: 'foot', marginTop: 1, borderStyle: 'single', borderColor: 'gray', paddingX: 1 },
-      h(Text, { bold: true }, '↑/↓: 移动 · Enter/m: 地图定位 · i: 报告 · o: 挂牌页 · p: 排序 · r: 刷新 · q: 退出')
+      h(Text, { bold: true }, '↑/↓: 移动 · Enter/m: 地图定位 · i: 报告 · o: 挂牌页 · c: 小区视图 · p: 排序 · r: 刷新 · q: 退出')
     ),
   ]);
 }
@@ -304,6 +343,7 @@ function Interactive({ onReady }) {
   const [reportDetail, setReportDetail] = useState(null);
   const [reportScroll, setReportScroll] = useState(0);
   const [flashMessage, setFlashMessage] = useState('');
+  const [communityOnly, setCommunityOnly] = useState(false); // c 键：整页小区视图（意向小区→房型段→标的）
   const { exit } = useApp();
 
   const showToast = (msg, duration = 3000) => {
@@ -389,6 +429,12 @@ function Interactive({ onReady }) {
       showToast('🔄 已重新加载最新数据');
       return;
     }
+    // c 键切换小区视图：只保留「小区意向 · 房型段追踪」节（关注清单/直方图/Top 隐藏）
+    if (input === 'c') {
+      setCommunityOnly(v => !v);
+      showToast(communityOnly ? '↩ 已切回完整操作台' : '🏘 小区视图：意向小区 → 房型段 → 标的');
+      return;
+    }
     if (key.upArrow || input === 'k') {
       setSelectedIndex(i => Math.max(0, i - 1));
       return;
@@ -467,7 +513,8 @@ function Interactive({ onReady }) {
       data: { ...data, watchlist: displayWatchlist },
       selectedIndex,
       flashMessage,
-      sortMode
+      sortMode,
+      communityOnly
     })
   ]);
 }

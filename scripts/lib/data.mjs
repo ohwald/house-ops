@@ -136,6 +136,56 @@ export async function parseWatchlist(watchlistPath, { includeVoid = false } = {}
   return includeVoid ? rows : rows.filter(r => r.authenticity !== 'void');
 }
 
+// ---------- 小区意向与房型段（watchlist.md 上半区；SoT：modes/_custom.md「小区意向与追踪流程」） ----------
+// 追踪单元 = 小区内部房型段（楼层×朝向×户型×面积段）。分析顺序：小区客观面 → 房型段 → 标的。
+// 容错契约：上半区缺失 / 无「房型段」小节 → segments 为空数组，消费方按「无房型段」降级，不崩溃；
+// 下半区标的表解析（parseWatchlist）完全不受影响（本函数只认「房型段 · <小区名>」标题下的 7 列子表）。
+
+const SEGMENT_HEADING = /^\s*(?:#{2,6}\s*|\*\*)房型段\s*·\s*(.+?)\s*(?:\*\*)?\s*$/;
+
+export async function parseCommunityIntents(watchlistPath) {
+  const text = await readFile(watchlistPath, 'utf8').catch(() => null);
+  if (text == null) return [];
+  const cells = line => line.split('|').map(x => x.trim());
+  const intents = [];
+  let segOwner = null;  // 最近一个「房型段 · <小区名>」标题指向的小区名
+  let table = null;     // 当前表类型：'intent' | 'segments' | null（离开表格行即复位）
+  for (const line of text.split('\n')) {
+    const heading = SEGMENT_HEADING.exec(line);
+    if (heading) { segOwner = heading[1].trim(); table = null; continue; }
+    if (!line.startsWith('|')) { table = null; continue; }
+    const c = cells(line);
+    if (line.includes('---')) continue; // 分隔行
+    // 表头行：识别表类型（其余行按当前表类型消费）
+    if (c.includes('小区') && c.includes('认可区间')) { table = 'intent'; continue; }
+    if (c.includes('户型') && c.includes('面积段') && c.includes('楼层段')) { table = 'segments'; continue; }
+
+    if (table === 'intent') {
+      // | 小区 | 板块 | 认可区间 | 状态 | 认可日期 | 节奏 | 触发规则 | 关联标的 | 备注 |
+      if (!c[1]) continue;
+      intents.push({
+        name: c[1] ?? '', area: c[2] ?? '', range: c[3] ?? '', status: c[4] ?? '',
+        since: c[5] ?? '', cadence: c[6] ?? '', rules: c[7] ?? '',
+        linkedLabel: c[8] ?? '', note: c[9] ?? '',
+        linkedNos: (c[8] ?? '').match(/\d{3}/g) ?? [],
+        segments: [],
+      });
+    } else if (table === 'segments' && segOwner) {
+      // | 户型 | 面积段 | 楼层段 | 朝向 | 数量口径 | 成交记录注记 | 备注 |
+      if (!c[1]) continue;
+      // 名字精确匹配，退而求其次用去空白包含匹配（意向表与房型段标题可能略写「花城」等后缀）
+      const intent = intents.find(i => i.name === segOwner)
+        ?? intents.find(i => i.name && (i.name.includes(segOwner) || segOwner.includes(i.name)));
+      if (!intent) continue;
+      intent.segments.push({
+        layout: c[1] ?? '', areaBand: c[2] ?? '', floorBand: c[3] ?? '', orientation: c[4] ?? '',
+        count: c[5] ?? '', dealNote: c[6] ?? '', note: c[7] ?? '',
+      });
+    }
+  }
+  return intents;
+}
+
 // 读取单套房源报告详情
 export async function readReportDetail(reportsDir, reportNo) {
   const files = (await readdir(reportsDir).catch(() => []))

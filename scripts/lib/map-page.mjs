@@ -4,6 +4,7 @@
 export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
     let profile = INITIAL_DATA.profile || {};
     let watchlist = INITIAL_DATA.watchlist || [];
+    let intents = INITIAL_DATA.intents || [];
     let geoCache = INITIAL_DATA.geoCache || {};
     let rawYaml = INITIAL_DATA.rawYaml || '';
 
@@ -63,10 +64,35 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
         maxNativeZoom: 16,
         darkFilter: false,
         attribution: '© GeoQ 智图'
+    },
+      // Google 瓦片是 WGS-84 坐标系；国内网络可能不可达，加载失败会提示（见 switchBasemap 的 tileerror）
+      google_road: {
+        name: 'Google 街道图 (需可访问 Google)',
+        url: 'https://mt{s}.google.com/vt/lyrs=m&hl=zh-CN&x={x}&y={y}&z={z}',
+        subdomains: '0123',
+        maxZoom: 20,
+        maxNativeZoom: 19,
+        darkFilter: false,
+        attribution: '© Google',
+        wgs84: true,
+        needsGoogle: true
+      },
+      google_satellite: {
+        name: 'Google 卫星实景 (需可访问 Google)',
+        url: 'https://mt{s}.google.com/vt/lyrs=s&hl=zh-CN&x={x}&y={y}&z={z}',
+        subdomains: '0123',
+        maxZoom: 20,
+        maxNativeZoom: 19,
+        darkFilter: false,
+        attribution: '© Google 航拍影像',
+        wgs84: true,
+        needsGoogle: true
       }
     };
     let currentTileLayer = null;
     let currentOverlayLayer = null;
+    let usingWGS84 = false;        // Google 底图 = WGS-84，标记/圆圈/路径需从 GCJ-02 重投影
+    let googleErrorNotified = false; // Google 瓦片加载失败只提示一次
 
     // 演示样例数据（深度融入政策、历史成交走势、规划分析与事实甄别）
 
@@ -168,6 +194,15 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
         keepBuffer: 3,
         attribution: conf.attribution,
       }).addTo(leafletMap);
+      // Google 瓦片国内常不可达：首次加载失败时提示一次，不打断使用
+      if (conf.needsGoogle) {
+        currentTileLayer.on('tileerror', () => {
+          if (!googleErrorNotified) {
+            googleErrorNotified = true;
+            showToast('Google 底图加载失败：需要能访问 Google 的网络，可切回高德底图', 4000);
+          }
+        });
+      }
 
       // 若有叠加注记层 (如卫星航拍图 + 道路注记)
       if (conf.overlayUrl) {
@@ -180,6 +215,16 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
           updateInterval: 80,
           keepBuffer: 3,
         }).addTo(leafletMap);
+      }
+
+      // 坐标系切换：高德瓦片是 GCJ-02（与 geo-cache 一致，用原始坐标）；Google 瓦片是 WGS-84，
+      // 需把所有标记/通勤圈/规划路径重投影（geo-transform.mjs 的 eviltransform 算法，确定性）。
+      const wantWGS84 = Boolean(conf.wgs84);
+      if (wantWGS84 !== usingWGS84) {
+        usingWGS84 = wantWGS84;
+        refreshMapMarkers(undefined, true); // 不重设视野，避免切底图时地图跳动
+        setupWorkAnchor();
+        setupUrbanPlanningOverlays();
       }
     }
 
@@ -416,9 +461,9 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       if (document.getElementById('m-trend-line')) {
         const TM = (typeof INITIAL_DATA !== 'undefined' && INITIAL_DATA.trendMeta) || null;
         let tl;
-        if (h.trend_label) tl = '盘口趋势: ' + h.trend_label + (h.trend_right ? ' · 右侧 ' + h.trend_right + ' 周' : '') + ' · 事件(12w) ' + (h.trend_events ?? '—');
-        else if (TM && TM.stale) tl = '盘口趋势: 快照已过期（as_of ' + TM.as_of + '，' + TM.age_days + ' 天前）——先跑 node scripts/trend.mjs build 刷新，不展示旧温度';
-        else tl = '盘口趋势: 暂无（周度复扫后 trend build 刷新）';
+        if (h.trend_label) tl = '趋势数据: ' + h.trend_label + (h.trend_right ? ' · 右侧 ' + h.trend_right + ' 周' : '') + ' · 近12周事件 ' + (h.trend_events ?? '—');
+        else if (TM && TM.stale) tl = '趋势数据已过期（数据日期 ' + TM.as_of + '，' + TM.age_days + ' 天前）——让 agent 刷新后显示，暂不展示旧读数';
+        else tl = '趋势数据: 暂无（让 agent 刷新后显示）';
         document.getElementById('m-trend-line').textContent = tl;
       }
 
@@ -452,13 +497,13 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       if (h.viewings_30d != null) factBits.push('30 天带看 ' + h.viewings_30d + ' 次');
       document.getElementById('s-fact').textContent = factBits.join(' · ') || '--';
       const costBits = [];
-      if (h.hard_dq_hit) costBits.push('命中一票否决项（综合评分封顶 2.5）');
+      if (h.hard_dq_hit) costBits.push('有硬伤，不推荐');
       if (d.risk) costBits.push('风险 ' + d.risk);
       const uv = (h.unverified_items && h.unverified_items.length) ? h.unverified_items.length : 0;
       if (uv) costBits.push(uv + ' 项待核实');
-      if (h.authenticity === 'suspect' || h.authenticity === 'legacy') costBits.push('真实性待实采核验');
+      if (h.authenticity === 'suspect' || h.authenticity === 'legacy') costBits.push('真实性待核实');
       document.getElementById('s-cost').textContent = costBits.join('；') || '无已知代价';
-      document.getElementById('s-verdict').textContent = h.watchlist_note || h.next_action || '暂无观点备注——建议先 scan 验真';
+      document.getElementById('s-verdict').textContent = h.watchlist_note || h.next_action || '暂无观点备注——建议先核实真实行情';
 
       const isAdded = selectedCompareNos.includes(h.report_no);
       document.getElementById('m-btn-add-compare').textContent = isAdded ? '✓ 已加入对比' : '＋ 加入对比';
@@ -526,6 +571,92 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
 
 
     function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+    // ── 小区分析视图（追踪单元=小区内部房型段：楼层×朝向×户型×面积段，见 modes/_custom.md） ──
+    // 先小区客观面（建成年代/权属/已评估标的量/盘口温度）→ 房型段表（含成交记录注记）→ 标的列表。
+    // 客观面与标的由服务端（map.mjs）预计算注入 INITIAL_DATA.intents；温度口径与房源详情卡一致。
+    function openCommunityModal() {
+      renderCommunityModal();
+      document.getElementById('community-modal-mask').classList.add('open');
+    }
+
+    function closeCommunityModal(e) {
+      if (e && e.target !== e.currentTarget) return;
+      document.getElementById('community-modal-mask').classList.remove('open');
+    }
+
+    function communityTrendText(c) {
+      if (c.trend && c.trend.label) return '趋势' + c.trend.label + (c.trend.right ? ' · 右侧 ' + c.trend.right + ' 周' : '') + ' · 近12周事件 ' + (c.trend.events ?? '—');
+      const TM = (typeof INITIAL_DATA !== 'undefined' && INITIAL_DATA.trendMeta) || null;
+      if (TM && TM.stale) return '趋势数据已过期（数据日期 ' + TM.as_of + '）——让 agent 刷新';
+      return '暂无（让 agent 刷新后显示）';
+    }
+
+    function communityAuthMark(a) {
+      if (a === 'verified') return '<span style="color:#4ade80;">已实采 ✓</span>';
+      if (a === 'suspect') return '<span style="color:#ffd60a;">待验真 ⚠</span>';
+      if (a === 'void') return '<span style="color:#ff6b6b;">作废</span>';
+      return '<span style="color:#ffd60a;">旧数据</span>';
+    }
+
+    function renderCommunityModal() {
+      const box = document.getElementById('community-modal-body');
+      if (!intents.length) {
+        box.innerHTML = '<div style="padding:20px; text-align:center; color:var(--text-muted);">关注清单里还没有意向小区——让 agent 登记小区意向即可。</div>';
+        return;
+      }
+      box.innerHTML = intents.map(c => {
+        const houses = c.houses || [];
+        const factBits = [];
+        if (c.builtYears && c.builtYears.length) factBits.push('建成年代 ' + c.builtYears.join('/'));
+        if (c.propTypes && c.propTypes.length) factBits.push('权属/类型 ' + c.propTypes.join('/'));
+        factBits.push('已评估标的 ' + houses.length + ' 套');
+        const segRows = (c.segments || []).map(s =>
+          '<tr><td>' + esc(s.layout) + '</td><td>' + esc(s.areaBand) + '</td><td>' + esc(s.floorBand) + '</td><td>' + esc(s.orientation) + '</td><td>' + esc(s.count) + '</td><td>' + esc(s.dealNote) + '</td><td>' + esc(s.note) + '</td></tr>'
+        ).join('');
+        const segTable = (c.segments || []).length
+          ? '<table class="compare-matrix-table"><thead><tr><th>户型</th><th>面积段</th><th>楼层段</th><th>朝向</th><th>数量口径</th><th>成交记录注记</th><th>备注</th></tr></thead><tbody>' + segRows + '</tbody></table>'
+          : '<div style="color:var(--text-muted); font-size:0.78rem;">尚无房型段登记（关注清单的意向小区下补「房型段」即可，让 agent 操作）</div>';
+        const houseList = houses.length
+          ? houses.map(h =>
+              '<div class="house-item" data-chouse="' + esc(h.report_no) + '" style="padding:8px 10px;">' +
+                '<div class="house-item-top"><div class="score-badge ' + (h.decision && h.decision.markerCls === 'low' ? 'score-low' : h.decision && h.decision.markerCls === 'high' ? 'score-high' : 'score-mid') + '">' + esc(h.score_global ?? '--') + '</div>' +
+                '<span class="status-tag ' + esc(h.decision ? h.decision.tagCls : '') + '">' + esc(h.decision ? h.decision.tag : '--') + '</span></div>' +
+                '<div class="house-item-title">' + esc(h.report_no) + ' · ' + esc(h.community) + ' ' + communityAuthMark(h.authenticity) + '</div>' +
+                '<div class="house-item-sub">' + esc([h.district, h.area_sqm ? h.area_sqm + '㎡' : null, h.trend_label ? '盘口' + h.trend_label : null].filter(Boolean).join(' · ') || '暂无明细') + '</div>' +
+                '<div class="house-item-price"><div><span class="price-num">' + esc(h.total_price_wan ?? '--') + '</span><span class="price-unit">万</span></div>' +
+                '<span class="unit-price">' + (h.unit_price ? esc(h.unit_price.toLocaleString()) + ' 元/㎡' : '') + '</span></div>' +
+              '</div>').join('')
+          : '<div style="color:var(--text-muted); font-size:0.78rem;">该小区暂无已评估标的——满足触发条件后再做详细评估</div>';
+        return '<div style="border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:12px 14px; margin-bottom:14px;">' +
+          '<div style="display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap;">' +
+            '<div style="font-weight:700; font-size:0.95rem;">🏘 ' + esc(c.name) + ' <span style="color:var(--text-muted); font-weight:400; font-size:0.78rem;">' + esc(c.area || '') + '</span></div>' +
+            '<div style="color:var(--brand); font-size:0.78rem;">' + esc(c.status || '') + '</div>' +
+          '</div>' +
+          '<div style="color:var(--text-muted); font-size:0.78rem; margin-top:4px;">认可区间: ' + esc(c.range || '—') + ' · 节奏: ' + esc(c.cadence || '—') + ' · 触发: ' + esc(c.rules || '—') + '</div>' +
+          '<div style="color:#cbd5e1; font-size:0.8rem; margin-top:6px;">客观面: ' + esc(factBits.join(' · ')) + ' · ' + communityTrendText(c) + '</div>' +
+          (c.note ? '<div style="color:var(--text-muted); font-size:0.75rem; margin-top:3px;">📝 ' + esc(c.note) + '</div>' : '') +
+          '<div style="margin-top:10px; font-weight:700; font-size:0.82rem; color:#7dd3fc;">房型段（楼层 × 朝向 × 户型 × 面积段）</div>' +
+          '<div style="overflow-x:auto;">' + segTable + '</div>' +
+          '<div style="margin-top:10px; font-weight:700; font-size:0.82rem; color:#7dd3fc;">标的（点击在地图与详情卡中打开）</div>' +
+          houseList +
+        '</div>';
+      }).join('');
+      // 与对比 chips 同款绑定方式：data 属性 + 事件绑定（不拼 inline onclick 字符串参数）
+      box.querySelectorAll('[data-chouse]').forEach(el => {
+        el.onclick = () => {
+          const h = housesByNo(el.dataset.chouse);
+          if (!h) return;
+          closeCommunityModal();
+          selectHouse(h);
+        };
+      });
+    }
+
+    function housesByNo(no) {
+      const norm = String(no ?? '').trim().toLowerCase();
+      return houses.find(x => String(x.report_no ?? '').toLowerCase() === norm) || null;
+    }
 
     function openCompareModal() {
       if (selectedCompareNos.length === 0) {
@@ -747,7 +878,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       const box = document.getElementById('switch-commute-box');
       if (box) box.parentElement.classList.toggle('disabled', !available);
       const lb = document.getElementById('commute-switch-label');
-      if (lb) lb.textContent = available ? '通勤圈（等时线 60/90min）' : '通勤圈（先在画像中设置工作地）';
+      if (lb) lb.textContent = available ? '通勤圈（约 60/90 分钟）' : '通勤圈（先在需求里填工作地点）';
     }
 
     function setupWorkAnchor() {
@@ -764,11 +895,13 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       }
       setCommuteSwitchAvail(true);
       const [workLat, workLng] = a.coords;
+      // Google 底图（WGS-84）下重投影工作锚点；高德底图用 GCJ-02 原始坐标
+      const [dispLat, dispLng] = usingWGS84 ? gcj02ToWgs84(workLng, workLat) : [workLat, workLng];
 
       const briefcase = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>';
       const html = '<div class="marker-work"><span class="work-dot">' + briefcase + '</span>' + a.label + '</div>';
       const icon = L.divIcon({ html, className: 'leaflet-div-icon', iconSize: [150, 26], iconAnchor: [75, 13] });
-      workMarker = L.marker([workLat, workLng], { icon, zIndexOffset: 2000 }).addTo(leafletMap);
+      workMarker = L.marker([dispLat, dispLng], { icon, zIndexOffset: 2000 }).addTo(leafletMap);
 
       const ringLabel = (lat, lng, text, colorCls) => L.marker([lat, lng], {
         icon: L.divIcon({ html: '<div class="ring-label ' + colorCls + '">' + text + '</div>', className: 'leaflet-div-icon', iconSize: [74, 20], iconAnchor: [37, 10] }),
@@ -777,10 +910,10 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
 
       // 双等时圈：≤60min（绿，内圈）/ ≤90min（琥珀，外圈），半径为驾车示意
       commuteCircle = L.layerGroup([
-        L.circle([workLat, workLng], { radius: 5500, color: '#30D158', weight: 1.5, fillColor: '#30D158', fillOpacity: 0.05 }),
-        L.circle([workLat, workLng], { radius: 9000, color: '#FFCC00', weight: 1.5, fillColor: '#FFCC00', fillOpacity: 0.03 }),
-        ringLabel(workLat + 0.0495, workLng, '≤ 60 min', 'green'),
-        ringLabel(workLat + 0.081, workLng, '≤ 90 min', 'amber'),
+        L.circle([dispLat, dispLng], { radius: 5500, color: '#30D158', weight: 1.5, fillColor: '#30D158', fillOpacity: 0.05 }),
+        L.circle([dispLat, dispLng], { radius: 9000, color: '#FFCC00', weight: 1.5, fillColor: '#FFCC00', fillOpacity: 0.03 }),
+        ringLabel(dispLat + 0.0495, dispLng, '≤ 60 min', 'green'),
+        ringLabel(dispLat + 0.081, dispLng, '≤ 90 min', 'amber'),
       ]);
 
       if (showCommuteRange) commuteCircle.addTo(leafletMap);
@@ -798,13 +931,16 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
         return;
       }
 
+      // Google 底图（WGS-84）下重投影；演示坐标本身按 GCJ-02 录入
+      const pt = p => (usingWGS84 ? gcj02ToWgs84(p[1], p[0]) : p);
+
       // 在建21号线走向示意（实线 + 站点圆点）
       const metroPath = [
         [31.2100, 121.4780],
         [31.2280, 121.4730],
         [31.2450, 121.4670],
         [31.2620, 121.4590]
-      ];
+      ].map(pt);
       const poly = L.polyline(metroPath, {
         color: '#BF5AF2',
         weight: 3,
@@ -829,10 +965,10 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
         iconSize: [150, 22],
         iconAnchor: [75, 11]
       });
-      planningLayerGroup.addLayer(L.marker([31.2520, 121.4860], { icon: chipIcon('规划轨交（示意）'), zIndexOffset: 1500 }));
+      planningLayerGroup.addLayer(L.marker(pt([31.2520, 121.4860]), { icon: chipIcon('规划地铁（示意）'), zIndexOffset: 1500 }));
 
-      // 产业极核高亮
-      const indCircle = L.circle([31.2140, 121.4680], {
+      // 产业园区高亮
+      const indCircle = L.circle(pt([31.2140, 121.4680]), {
         radius: 2000,
         color: '#BF5AF2',
         weight: 1,
@@ -841,7 +977,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
         fillOpacity: 0.07,
       });
       planningLayerGroup.addLayer(indCircle);
-      planningLayerGroup.addLayer(L.marker([31.2185, 121.4700], { icon: chipIcon('产业核（示意）'), zIndexOffset: 1400 }));
+      planningLayerGroup.addLayer(L.marker(pt([31.2185, 121.4700]), { icon: chipIcon('产业园区（示意）'), zIndexOffset: 1400 }));
 
       if (showPlanningLayer && leafletMap) {
         planningLayerGroup.addTo(leafletMap);
@@ -860,7 +996,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
           try { rawCoord = JSON.parse(rawCoord); } catch (e) {}
         }
 
-        // 容错基准坐标（如浦东金桥周边微调）
+        // 容错基准坐标（如浦东金桥周边微调）—— GCJ-02 原始坐标存入 h._gcj
         let lat = 31.25 + (idx * 0.012), lng = 121.60 + (idx * 0.008);
         if (Array.isArray(rawCoord) && rawCoord.length >= 2) {
           const c0 = Number(rawCoord[0]);
@@ -876,7 +1012,10 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
             }
           }
         }
-        h._latlng = [lat, lng];
+        h._gcj = [lat, lng];
+        // Google 底图（WGS-84 瓦片）需要重投影；高德底图直接用 GCJ-02 原始坐标
+        const [dispLat, dispLng] = usingWGS84 ? gcj02ToWgs84(lng, lat) : [lat, lng];
+        h._latlng = [dispLat, dispLng];
 
         const d = h.decision;
         const isSelected = Boolean(currentSelectedHouse && currentSelectedHouse.report_no === h.report_no);
@@ -892,7 +1031,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
           iconAnchor: [19, 19]
         });
 
-        const marker = L.marker([lat, lng], {
+        const marker = L.marker([dispLat, dispLng], {
           icon,
           zIndexOffset: isSelected ? 1300 : d.tier === 'rec' ? 900 : d.tier === 'pass' ? 100 : 500
         });
