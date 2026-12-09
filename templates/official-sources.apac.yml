@@ -15,7 +15,7 @@
 #   market        市场代码（hk / sg / jp），供 `scan official --market apac` 或 `--market hk` 过滤
 #   tier          落入 `_shared.md` 数据可靠度四档的哪一层：成交数据 | 公开统计 | 开放登记 | 未见开放源
 #   granularity   数据粒度：内联数组，取值 ∈ 单套级|地块级|楼盘级|小区级|街区级|片区级|区级|全市级|全国级
-#                  （枚举 SoT：scrapers/_fields.mjs 的 SOURCE_GRANULARITIES；doctor 断言本表不漂移）
+#                  （枚举 SoT：scripts/lib/scan-record.mjs 的 SOURCE_GRANULARITIES；doctor 断言本表不漂移）
 #   access        访问方式：免登录 | 需注册 | 收费/需现场 | 未知
 #   verify_before_use 恒为 true
 

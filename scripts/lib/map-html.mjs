@@ -6,11 +6,14 @@ import { PAGE_CSS } from './map-tokens.mjs';
 import { DEMO_HOUSES } from './map-demo.mjs';
 import { PAGE_SCRIPT } from './map-page.mjs';
 import { PROFILE_FIELDS } from './profile.mjs';
+import { decide } from './decision.mjs';
 import { transformScript } from './geo-transform.mjs';
 
 export function renderMapHtml({ initialData }) {
   const jsonString = JSON.stringify(initialData).replace(/</g, '\\u003c');
-  const DEMO_JSON = JSON.stringify(DEMO_HOUSES).replace(/</g, '\\u003c');
+  // 演示数据的 decision 在注入时用 decide() 现算（唯一实现），fixture 里手写的 decision
+  // 只作为 selftest 防漂移对照，页面拿到的永远是计算值
+  const DEMO_JSON = JSON.stringify(DEMO_HOUSES.map(h => ({ ...h, decision: decide(h) }))).replace(/</g, '\\u003c');
   const PROFILE_FIELDS_JSON = JSON.stringify(PROFILE_FIELDS);
 
   return `<!DOCTYPE html>

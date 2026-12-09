@@ -7,8 +7,8 @@
 //       evidence = 实采证据（小区均价/户型房间明细/噪音源/政府公示等，由 AI 采集）
 //       profile = { population } 画像数字（人口驱动卫生间/面积类结论）
 
-import { verifyAuthenticity, finalizeRecord } from '../scrapers/_fields.mjs';
-import { solarElevation } from './insight.mjs';
+import { verifyAuthenticity, finalizeRecord, priceDeviationFindings } from './lib/scan-record.mjs';
+import { solarElevation, shadeLineHeight } from './lib/physics.mjs';
 
 const SEV_ORDER = { bad: 0, warn: 1, ok: 2, good: 3 };
 const f = (v) => Number.isFinite(v);
@@ -111,7 +111,7 @@ export function analyzeSunlight(record, evidence = {}, profile = {}) {
   if (f(spacing) && f(southFloors) && f(myFloorNum)) {
     const dahan = solarElevation(lat, '2027-01-20', 12);
     const Hs = southFloors * 3;
-    const shadeTopAtNoon = Hs - spacing * Math.tan(dahan * D2R);
+    const shadeTopAtNoon = shadeLineHeight(Hs, spacing, dahan);
     const sill = (myFloorNum - 1) * 3 + 0.9;
     if (shadeTopAtNoon > sill) out.push(finding('bad', '大寒日正午被南侧楼栋遮挡', `遮挡线 ${shadeTopAtNoon.toFixed(1)}m > 本套窗台 ${sill.toFixed(1)}m——日照可能低于 GB 50180 大寒日 2h 法定标准`));
     else out.push(finding('good', '大寒日正午日照无遮挡', `遮挡线 ${shadeTopAtNoon.toFixed(1)}m ≤ 窗台 ${sill.toFixed(1)}m`));
@@ -135,22 +135,15 @@ export function analyzeNoise(record, evidence = {}) {
   return out;
 }
 
-// ---------- 价格（复用 finalizeRecord/crosscheck 判定） ----------
+// ---------- 价格（价格偏离唯一口径：scan-record.mjs 的 assessPriceDeviation/priceDeviationFindings） ----------
+// 语义与真实性 C4 共用同一分档（±5% / ±15%），保证同一数字偏差不再出现互相矛盾的结论：
+//   pct ≤ -15  深折价——真实性高度存疑（fail），查清结构性原因前不视为捡漏（bad）
+//   -15 < pct ≤ -5  低于均价——议价与价值空间（good），真实性侧提示先查原因（warn，互补非矛盾）
+//   -5 < pct < 5   贴近均价（ok / pass）
+//    5 ≤ pct ≤ 15  高于均价——议价以均价为锚（warn），真实性侧同样提示核实（warn）
+//   pct > 15   明显虚高（bad / fail）
 export function analyzePrice(record, evidence = {}) {
-  const out = [];
-  const rec = structuredClone(record);
-  rec.transactions = rec.transactions ?? [];
-  const L = rec.listing ?? {};
-  const avg = evidence.community_avg_unit_price;
-  if (f(L.unit_price) && f(avg) && avg > 0) {
-    const pct = Math.round(((L.unit_price - avg) / avg) * 1000) / 10;
-    if (pct <= -15) out.push(finding('bad', `挂牌低于小区均价 ${Math.abs(pct)}%`, '先查结构性原因（混居折价/户型缺陷/急售），确认前不视为捡漏'));
-    else if (pct <= -5) out.push(finding('good', `挂牌低于小区均价 ${Math.abs(pct)}%`, '有议价与价值空间'));
-    else if (pct <= 5) out.push(finding('ok', `挂牌贴近小区均价（+${pct}%）`));
-    else if (pct <= 15) out.push(finding('warn', `挂牌高于小区均价 ${pct}%`, '议价以均价为锚'));
-    else out.push(finding('bad', `挂牌高于小区均价 ${pct}%`, '明显虚高，需核实'));
-  }
-  return out;
+  return priceDeviationFindings(record, evidence);
 }
 
 // ---------- 真实性（包装 verifyAuthenticity 判定表） ----------

@@ -9,11 +9,11 @@
 //   p: 切换排序 · r: 刷新数据 · q / Esc: 退出程序或返回主列表
 // （交易状态跟踪已移除，见 docs/adr/0001——watchlist 为纯候选清单，备注即事实）
 
-import { join, dirname, resolve, sep } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { collectReports, parseWatchlist, parseCommunityIntents, readReportDetail, num } from './lib/data.mjs';
+import { loadWorkspaceData, readReportDetail, num } from './lib/data.mjs';
+import { openExternal } from './lib/open-external.mjs';
 
 // ink 的依赖链（string-width）用到了 RegExp 的 v flag，Node 18 上一加载就是 SyntaxError。
 // 所以这里必须动态 import：静态 import 会在版本检查之前就把进程炸掉，用户只看到一段看不懂的堆栈。
@@ -26,50 +26,10 @@ if (Number(process.versions.node.split('.')[0]) < 20) {
 const React = (await import('react')).default;
 const { useState, useEffect } = React;
 const { render, Text, Box, Static, useInput, useApp } = await import('ink');
-import { conclusionLabel, riskLabel } from './lib/decision.mjs';
+import { conclusionLabel, riskLabel, EXCLUDE_LINE, REC_LINE } from './lib/decision.mjs';
 
 const h = React.createElement;
 const ROOT = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..');
-
-// ---------- 跨平台打开 URL 或文件 ----------
-// 打开的目标里有一部分是**抓取来的房源链接**，所以：
-// 1) 不能拼进 shell 字符串——只转义双引号挡不住 `; rm -rf` 这类注入。一律 execFile 传数组，参数不经 shell。
-// 2) 按目标类型分别放行：http(s) 交给浏览器；仓库内的文件才允许打开，其余 scheme（javascript:、smb:…）一律拒绝。
-const HTTP_URL = /^https?:\/\//i;
-const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-function openExternal(target) {
-  if (!target) return;
-  const raw = String(target).trim();
-
-  let openArg = null;
-  if (HTTP_URL.test(raw)) {
-    openArg = raw;
-  } else if (/^file:\/\//i.test(raw) || !ANY_SCHEME.test(raw)) {
-    // 自己生成的 file:// URL，或仓库内的裸路径 —— 都必须落在 ROOT 内且真实存在
-    let abs = raw;
-    let tail = '';
-    if (/^file:\/\//i.test(raw)) {
-      const u = new URL(raw);
-      tail = u.search + u.hash;
-      abs = fileURLToPath(u.href.slice(0, u.href.length - tail.length));
-    } else {
-      abs = resolve(ROOT, raw);
-    }
-    if (!(abs === ROOT || abs.startsWith(ROOT + sep)) || !existsSync(abs)) {
-      console.error('⛔ 拒绝打开（不在仓库内或文件不存在）:', raw.slice(0, 80));
-      return;
-    }
-    openArg = pathToFileURL(abs).href + tail;
-  } else {
-    console.error('⛔ 拒绝打开（只允许 http/https 与仓库内文件）:', raw.slice(0, 80));
-    return;
-  }
-
-  const cmd = process.platform === 'darwin' ? 'open'
-    : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  execFile(cmd, process.platform === 'win32' ? ['/c', 'start', '', openArg] : [openArg],
-    err => { if (err) console.error('打开失败:', err.message); });
-}
 
 // ---------- 地图：生成静态页面后打开本地文件 ----------
 const MAP_OUT_PATH = join(ROOT, 'data', 'map.html');
@@ -84,7 +44,7 @@ function openMapForHouse(house, notify = () => {}) {
       return;
     }
     const q = house?.no ? `?house=${encodeURIComponent(house.no)}` : '';
-    openExternal(pathToFileURL(MAP_OUT_PATH).href + q);
+    openExternal(pathToFileURL(MAP_OUT_PATH).href + q, { root: ROOT });
   });
 }
 
@@ -117,20 +77,16 @@ const WATCHLIST_COMPARATORS = {
 
 // ---------- 数据加载 ----------
 async function loadData() {
-  const [reports, watchlist, intents] = await Promise.all([
-    collectReports(join(ROOT, 'reports')),
-    parseWatchlist(join(ROOT, 'data', 'watchlist.md')),
-    // 小区意向 + 房型段（追踪单元=小区内部房型段；缺失降级为空数组，不崩溃）
-    parseCommunityIntents(join(ROOT, 'data', 'watchlist.md')),
-  ]);
+  const { reports, watchlist, intents } = await loadWorkspaceData(ROOT);
   // 默认按综合评分降序（高分在先）；TUI 内 p 键切换经 displayWatchlist 用同一张比较器表
-  const sortedWatchlist = [...(watchlist ?? [])].sort(WATCHLIST_COMPARATORS.score);
-  return { reports, watchlist: sortedWatchlist, intents: intents ?? [], loadedAt: new Date() };
+  const sortedWatchlist = [...watchlist].sort(WATCHLIST_COMPARATORS.score);
+  return { reports, watchlist: sortedWatchlist, intents, loadedAt: new Date() };
 }
 
 // ---------- 样式与辅助 ----------
-// 真实性/结论/风险的语义来自 lib/data.mjs 与 lib/decision.mjs 唯一实现，这里只做 TUI 着色
-const scoreColor = s => (s == null ? 'gray' : s >= 4 ? 'green' : s >= 3.5 ? 'yellow' : 'red');
+// 真实性/结论/风险的语义来自 lib/data.mjs 与 lib/decision.mjs 唯一实现，这里只做 TUI 着色；
+// 阈值取 decision.mjs 的排除线/推荐线 seam，不再硬编码 3.5/4.0
+const scoreColor = s => (s == null ? 'gray' : s >= REC_LINE ? 'green' : s >= EXCLUDE_LINE ? 'yellow' : 'red');
 const riskColor = r => ({ 低: 'green', 注意: 'yellow', 高: 'red' }[riskLabel(r)] ?? 'gray');
 
 const dim = (s, key) => h(Text, { key, color: 'gray' }, s);
@@ -180,11 +136,12 @@ function WatchTable({ rows, selectedIndex }) {
 
 // ---------- 综合评分直方图 ----------
 function Histogram({ scores }) {
+  const ex = EXCLUDE_LINE.toFixed(1), rc = REC_LINE.toFixed(1);
   const bins = [
     ['<3.0', s => s < 3],
-    ['3.0-3.5', s => s >= 3 && s < 3.5],
-    ['3.5-4.0', s => s >= 3.5 && s < 4],
-    ['4.0-4.5', s => s >= 4 && s < 4.5],
+    ['3.0-' + ex, s => s >= 3 && s < EXCLUDE_LINE],
+    [ex + '-' + rc, s => s >= EXCLUDE_LINE && s < REC_LINE],
+    [rc + '-4.5', s => s >= REC_LINE && s < 4.5],
     ['4.5+', s => s >= 4.5],
   ];
   return h(Box, { flexDirection: 'column' }, bins.map(([label, pred]) => {
@@ -404,10 +361,10 @@ function Interactive({ onReady }) {
       }
       if (input === 'o') {
         if (reportDetail?.url) {
-          openExternal(reportDetail.url);
+          openExternal(reportDetail.url, { root: ROOT });
           showToast(`已在浏览器打开: ${reportDetail.url}`);
         } else if (reportDetail?.filePath) {
-          openExternal(reportDetail.filePath);
+          openExternal(reportDetail.filePath, { root: ROOT });
           showToast(`已在默认应用打开报告: ${reportDetail.file}`);
         }
         return;
@@ -468,10 +425,10 @@ function Interactive({ onReady }) {
       if (!currentHouse) return;
       readReportDetail(join(ROOT, 'reports'), currentHouse.no).then(detail => {
         if (detail?.url) {
-          openExternal(detail.url);
+          openExternal(detail.url, { root: ROOT });
           showToast(`🌐 正在浏览器打开 ${currentHouse.community} 挂牌页面...`);
         } else if (detail?.filePath) {
-          openExternal(detail.filePath);
+          openExternal(detail.filePath, { root: ROOT });
           showToast(`📄 打开本地评估报告: ${detail.file}`);
         } else {
           showToast(`⚠️ 该房源暂无挂牌 URL 记录`);

@@ -81,8 +81,3 @@ export async function evidenceSave({ recordPath, type, src, note = '', name = ''
   await writeFile(recordPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
   return { savedPath: absPath, relPath, entry, index: record.evidence.length - 1 };
 }
-
-// 列出扫描记录已归档证据（list 子命令展示用）
-export async function evidenceListOf(record) {
-  return record.evidence ?? [];
-}

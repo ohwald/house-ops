@@ -6,7 +6,7 @@
 
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectReports, loadTrendSnapshot } from './lib/data.mjs';
+import { collectReports, loadTrendSnapshot, STALE_DAYS } from './lib/data.mjs';
 import { TREND_TEMP_LABEL } from './lib/trend.mjs';
 
 const root = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,7 +17,7 @@ const rows = all.filter(r => r.provenance !== 'void');
 const suspectCount = rows.filter(r => r.provenance === 'suspect').length;
 
 // 关注池趋势视图（context 层，ADR-0004；快照缺失/过期如实提示，不冒充大盘——ADR-0003）
-const trend = await loadTrendSnapshot(join(root, 'data', 'trend'), { staleDays: 14 });
+const trend = await loadTrendSnapshot(join(root, 'data', 'trend'), { staleDays: STALE_DAYS });
 
 if (!rows.length && !voidRows.length && !trend) {
   console.log('reports/ 下没有可解析 Machine Summary 的报告，data/trend/ 下也没有趋势快照。');
@@ -48,7 +48,7 @@ if (!trend) {
 } else {
   const p = trend.snapshot.pool;
   const pct = (v) => (v == null ? '—' : `${v > 0 ? '+' : ''}${v}%`);
-  const head = `${trend.stale ? '⚠️ ' : ''}快照 ${trend.date}（${trend.age_days} 天前${trend.stale ? '，>14 天建议复扫刷新' : ''}）`;
+  const head = `${trend.stale ? '⚠️ ' : ''}快照 ${trend.date}（${trend.age_days} 天前${trend.stale ? `，>${STALE_DAYS} 天建议复扫刷新` : ''}）`;
   if (!p) console.log(`  ${head} · 暂无已索引小区（全部 not_enough_data）`);
   else console.log(`  ${head} · ${p.n_communities} 个已索引小区 · 近4周 ${pct(p.index_4w)} · 近12周 ${pct(p.index_12w)} · 温度 ${TREND_TEMP_LABEL[p.temperature] ?? '—'} · 右侧 ${p.right_side_weeks} 周`);
   const withTrend = rows.filter(r => r.trend);

@@ -1,6 +1,6 @@
 // anjuke.mjs — 安居客（anjuke.com）。城市子域名为全拼（shanghai/beijing/suzhou…）。
 
-import { COMMON_LISTING_FIELDS } from './_fields.mjs';
+import { COMMON_LISTING_FIELDS } from '../scripts/lib/scan-record.mjs';
 import { liftMobileCity } from './_registry.mjs';
 
 const RE = /^https?:\/\/([a-z]+)\.anjuke\.com\/?(.*)$/i;

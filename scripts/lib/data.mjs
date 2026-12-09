@@ -3,8 +3,11 @@
 //       schema SoT 是 modes/evaluate.md（键名变更需同步本文件与该文件）。
 // 依赖：零依赖。YAML 只做行级解析（`key: value` 标量）。
 
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+// 实采时效阈值（天）：趋势快照 / 实体历史 / 复扫提醒共用的同一口径（modes/scan.md；_custom.md 可覆盖）
+export const STALE_DAYS = 14;
 
 // ---------- 共享标量工具 ----------
 
@@ -78,7 +81,7 @@ export async function collectReports(reportsDir, { includeVoid = false } = {}) {
 
 // 读最新快照（≤ today 的最大日期）；目录不存在/无快照/坏 JSON → null（消费方按"无趋势"降级，不崩溃）。
 // stale 按 14 天实采时效口径（与 scan.mjs history 一致）。
-export async function loadTrendSnapshot(trendDir, { staleDays = 14, today = null } = {}) {
+export async function loadTrendSnapshot(trendDir, { staleDays = STALE_DAYS, today = null } = {}) {
   const files = (await readdir(trendDir).catch(() => [])).filter(f => /^index-\d{4}-\d{2}-\d{2}\.json$/.test(f));
   const dates = files.map(f => f.slice(6, 16)).filter(d => !today || d <= today).sort();
   if (!dates.length) return null;
@@ -92,6 +95,33 @@ export async function loadTrendSnapshot(trendDir, { staleDays = 14, today = null
   const now = today ?? new Date().toISOString().slice(0, 10);
   const ageDays = Math.max(0, Math.round((new Date(now) - new Date(date)) / 86400000));
   return { snapshot, date, age_days: ageDays, stale: ageDays > staleDays };
+}
+
+// 写快照（追加式：同日重跑覆盖当日文件，不改历史文件）。目录不存在时递归创建。
+// 唯一写入口：trend build / rescan 刷新都走这里，保证序列化与文件名口径一致。
+export async function writeTrendSnapshot(trendDir, snapshot) {
+  await mkdir(trendDir, { recursive: true });
+  const file = join(trendDir, `index-${snapshot.as_of}.json`);
+  await writeFile(file, `${JSON.stringify(snapshot, null, 2)}\n`);
+  return file;
+}
+
+// ---------- 扫描语料（data/scans/ 的唯一读取入口） ----------
+
+// 读目录下全部 .json 扫描记录，按文件名排序。坏文件（JSON 解析/读取失败）经 onBadFile 上报、
+// 跳过不中断——默认打警告到 stderr；传 onBadFile: () => {} 可静默（如 match 子命令的历史行为）。
+export async function readScanCorpus(scansDir, { onBadFile } = {}) {
+  const warn = onBadFile ?? (({ file, error }) => console.error(`⚠️  跳过无法解析的扫描记录: ${file}${error?.message ? `（${error.message}）` : ''}`));
+  const files = (await readdir(scansDir).catch(() => [])).filter((f) => f.endsWith('.json')).sort();
+  const records = [];
+  for (const f of files) {
+    try {
+      records.push(JSON.parse(await readFile(join(scansDir, f), 'utf8')));
+    } catch (error) {
+      warn({ file: f, error });
+    }
+  }
+  return records;
 }
 
 // ---------- Watchlist（markdown 表格） ----------
@@ -115,9 +145,10 @@ export function effectiveProvenance(report, watchRow) {
   return p === 'verified' || p === 'suspect' || p === 'void' ? p : 'legacy';
 }
 
-export async function parseWatchlist(watchlistPath, { includeVoid = false } = {}) {
-  if (!(await readFile(watchlistPath, 'utf8').catch(() => null))) return null;
-  const lines = (await readFile(watchlistPath, 'utf8')).split('\n');
+export async function parseWatchlist(watchlistPath, { includeVoid = false, text } = {}) {
+  const raw = text ?? await readFile(watchlistPath, 'utf8').catch(() => null);
+  if (raw == null) return [];
+  const lines = raw.split('\n');
   const rows = [];
   for (const line of lines) {
     if (!line.startsWith('|') || line.includes('---') || line.includes('编号')) continue;
@@ -143,14 +174,14 @@ export async function parseWatchlist(watchlistPath, { includeVoid = false } = {}
 
 const SEGMENT_HEADING = /^\s*(?:#{2,6}\s*|\*\*)房型段\s*·\s*(.+?)\s*(?:\*\*)?\s*$/;
 
-export async function parseCommunityIntents(watchlistPath) {
-  const text = await readFile(watchlistPath, 'utf8').catch(() => null);
-  if (text == null) return [];
+export async function parseCommunityIntents(watchlistPath, { text } = {}) {
+  const content = text ?? await readFile(watchlistPath, 'utf8').catch(() => null);
+  if (content == null) return [];
   const cells = line => line.split('|').map(x => x.trim());
   const intents = [];
   let segOwner = null;  // 最近一个「房型段 · <小区名>」标题指向的小区名
   let table = null;     // 当前表类型：'intent' | 'segments' | null（离开表格行即复位）
-  for (const line of text.split('\n')) {
+  for (const line of content.split('\n')) {
     const heading = SEGMENT_HEADING.exec(line);
     if (heading) { segOwner = heading[1].trim(); table = null; continue; }
     if (!line.startsWith('|')) { table = null; continue; }
@@ -196,6 +227,25 @@ export async function readReportDetail(reportsDir, reportNo) {
   const urlMatch = /https?:\/\/[^\s)\"'>]+/i.exec(text);
   const url = urlMatch ? urlMatch[0] : null;
   return { file: files[0], filePath, text, url };
+}
+
+// ---------- 工作区一次性装载（多消费方共用的聚合入口） ----------
+
+// 一次读齐：报告、watchlist、小区意向、趋势快照、画像原文。
+// watchlist 文本只读一次，watchlist 行与意向表共享同一次磁盘读（text 透传）。
+// 报告/provenance 过滤仍由 collectReports / parseWatchlist 的既有默认承担（ADR-0002 作废不可见）；
+// 需要含作废行时传 { includeVoid: true }（透传给报告与 watchlist 两路）。
+export async function loadWorkspaceData(root, { includeVoid = false, staleDays = STALE_DAYS, today = null } = {}) {
+  const watchlistPath = join(root, 'data', 'watchlist.md');
+  const rawProfile = await readFile(join(root, 'config', 'profile.yml'), 'utf8').catch(() => '');
+  const watchlistText = await readFile(watchlistPath, 'utf8').catch(() => null);
+  const [reports, watchlist, intents, trendInfo] = await Promise.all([
+    collectReports(join(root, 'reports'), { includeVoid }),
+    parseWatchlist(watchlistPath, { includeVoid, text: watchlistText }),
+    parseCommunityIntents(watchlistPath, { text: watchlistText }),
+    loadTrendSnapshot(join(root, 'data', 'trend'), { staleDays, today }),
+  ]);
+  return { reports, watchlist, intents, trendInfo, rawProfile };
 }
 
 

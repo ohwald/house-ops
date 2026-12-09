@@ -7,22 +7,18 @@
 // 纪律：单次 ≤12 次抓取、间隔+抖动；仅房天下（其他平台响亮 unsupported_platform，不硬解析）；
 //       布局变更 → parse_failed 不落盘（操作信号，不是数据）；记录追加式，同日重跑覆盖当日 -auto 文件。
 
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { loadScrapers } from '../scrapers/_registry.mjs';
 import { buildSnapshot, TREND_SCHEMA } from './lib/trend.mjs';
 import { RESCAN_BUDGET, planRescan, scheduleDelay, extractFangListing, extractFangCommunity, buildRecord } from './lib/rescan.mjs';
+import { readScanCorpus, writeTrendSnapshot } from './lib/data.mjs';
+import { flag, resolveRoot } from './lib/cli.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const argv = process.argv.slice(2);
+const ROOT = resolveRoot(import.meta.url, argv);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function flag(name, fallback = null) {
-  const argv = process.argv.slice(2);
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback;
-}
 
 async function readUrlList(explicit) {
   const raw = explicit
@@ -58,12 +54,12 @@ if (cmd !== 'run' && !hasFlags) {
   process.exit(1);
 }
 
-const urlsFile = flag('urls');
-const corpusDir = flag('corpus', join(ROOT, 'data', 'scans'));
-const outDir = flag('out', join(ROOT, 'data', 'trend'));
-const today = flag('today') ?? new Date().toISOString().slice(0, 10);
+const urlsFile = flag(argv, 'urls');
+const corpusDir = flag(argv, 'corpus', join(ROOT, 'data', 'scans'));
+const outDir = flag(argv, 'out', join(ROOT, 'data', 'trend'));
+const today = flag(argv, 'today') ?? new Date().toISOString().slice(0, 10);
 const dryRun = process.argv.includes('--dry-run');
-const maxFetches = Number(flag('max-fetches')) || RESCAN_BUDGET.max_fetches_per_run;
+const maxFetches = Number(flag(argv, 'max-fetches')) || RESCAN_BUDGET.max_fetches_per_run;
 
 const urls = await readUrlList(urlsFile);
 if (!urls.length) {
@@ -119,15 +115,9 @@ for (let i = 0; i < plan.fetches.length; i++) {
 // 就地刷新趋势快照（与 trend build 同一纯函数入口；追加式，历史文件保留）
 let snapshotMsg = '跳过（无已写记录）';
 if (written.length) {
-  const files = (await readdir(corpusDir).catch(() => [])).filter((f) => f.endsWith('.json'));
-  const records = [];
-  for (const f of files) {
-    try { records.push(JSON.parse(await readFile(join(corpusDir, f), 'utf8'))); } catch { /* 坏文件跳过 */ }
-  }
+  const records = await readScanCorpus(corpusDir, { onBadFile: () => {} });
   const snap = buildSnapshot(records, { today });
-  await mkdir(outDir, { recursive: true });
-  const snapFile = join(outDir, `index-${snap.as_of}.json`);
-  await writeFile(snapFile, `${JSON.stringify(snap, null, 2)}\n`);
+  const snapFile = await writeTrendSnapshot(outDir, snap);
   snapshotMsg = `已刷新 ${snapFile}（schema ${TREND_SCHEMA}，${Object.keys(snap.communities).length} 个小区）`;
 }
 

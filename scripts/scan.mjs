@@ -10,17 +10,18 @@
 //   node scripts/scan.mjs history [关键词] [--stale-days N]   # 无参=追踪时效表；关键词=单房源时间线与策略信号
 //   node scripts/scan.mjs verify <record.json> [--evidence ev.json]  # 真实性验证（判定表输出 + provenance 建议）
 
-import { readFile, writeFile, readdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { loadScrapers, detectPlatform } from '../scrapers/_registry.mjs';
-import { COMMON_LISTING_FIELDS, normalizeRecord, finalizeRecord, buildEntityHistory, matchRecord, verifyAuthenticity } from '../scrapers/_fields.mjs';
+import { COMMON_LISTING_FIELDS, normalizeRecord, finalizeRecord, buildEntityHistory, matchRecord, verifyAuthenticity } from './lib/scan-record.mjs';
+import { STALE_DAYS, readScanCorpus } from './lib/data.mjs';
 import { evidenceSave, EVIDENCE_TYPES } from './evidence.mjs';
 import { analyze } from './analysis.mjs';
 import { groupDetections, overBudgetWarning } from './lib/detect.mjs';
 import { readOfficialSources, filterSources } from './lib/official-sources.mjs';
+import { resolveRoot } from './lib/cli.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = resolveRoot(import.meta.url, process.argv.slice(2));
 
 // 未识别平台的兜底提取清单 = 通用清单派生（不维护第二份手抄）
 const GENERIC_FIELDS = COMMON_LISTING_FIELDS;
@@ -118,21 +119,12 @@ async function cmdCrosscheck(arg, write) {
   }
 }
 
-// 价格历史：无参 = 全部追踪键的时效表；带关键词 = 单键时间线与策略信号（数值由 _fields 计算）
+// 价格历史：无参 = 全部追踪键的时效表；带关键词 = 单键时间线与策略信号（数值由 scan-record 计算）
 async function cmdHistory(arg) {
   const argv = process.argv.slice(2);
-  let staleDays = 14;
-  if (argv.includes('--stale-days')) staleDays = Number(argv[argv.indexOf('--stale-days') + 1]) || 14;
-  const dir = join(ROOT, 'data', 'scans');
-  const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json'));
-  const records = [];
-  for (const f of files) {
-    try {
-      records.push(JSON.parse(await readFile(join(dir, f), 'utf8')));
-    } catch {
-      console.error(`⚠️  跳过无法解析的扫描记录: ${f}`);
-    }
-  }
+  let staleDays = STALE_DAYS;
+  if (argv.includes('--stale-days')) staleDays = Number(argv[argv.indexOf('--stale-days') + 1]) || STALE_DAYS;
+  const records = await readScanCorpus(join(ROOT, 'data', 'scans'));
   const entities = buildEntityHistory(records, { staleDays });
   if (!arg || arg.startsWith('--')) {
     if (!entities.length) {
@@ -253,14 +245,7 @@ async function cmdMatch(arg) {
   }
   const { record, warnings } = normalizeRecord(await readJsonInput(arg));
   warnings.forEach((w) => console.error(`⚠️  ${w}`));
-  const dir = join(ROOT, 'data', 'scans');
-  const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json'));
-  const corpus = [];
-  for (const f of files) {
-    try {
-      corpus.push(JSON.parse(await readFile(join(dir, f), 'utf8')));
-    } catch {}
-  }
+  const corpus = await readScanCorpus(join(ROOT, 'data', 'scans'), { onBadFile: () => {} });
   const { fingerprint, matches } = matchRecord(record, corpus);
   const selfKey = `${record.platform}:${record.listing_id ?? record.url}`;
   const foreign = matches.filter((m) => m.listing_key !== selfKey);

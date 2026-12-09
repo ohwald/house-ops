@@ -10,24 +10,20 @@
 // 租金最高只到「挂牌数据」档，输出恒标注「挂牌口径、非成交锚点」。
 
 import { rentYield, RENT_TIER } from './lib/rent-yield.mjs';
+import { flag } from './lib/cli.mjs';
 
 const args = process.argv.slice(2);
-const flag = (name) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[i + 1] : undefined;
-};
-
-const priceRaw = flag('price');
-const rentRaw = flag('rent');
-const asOf = flag('as-of') ?? null;
-const samplesRaw = flag('samples');
-const reliability = flag('reliability') ?? RENT_TIER;
+const priceRaw = flag(args, 'price');
+const rentRaw = flag(args, 'rent');
+const asOf = flag(args, 'as-of') ?? null;
+const samplesRaw = flag(args, 'samples');
+const reliability = flag(args, 'reliability') ?? RENT_TIER;
 
 const r = rentYield({
-  total_price: priceRaw === undefined ? null : Number(priceRaw),
-  monthly_rent: rentRaw === undefined ? null : Number(rentRaw),
+  total_price: priceRaw == null ? null : Number(priceRaw),
+  monthly_rent: rentRaw == null ? null : Number(rentRaw),
   as_of: asOf,
-  n_samples: samplesRaw === undefined ? 1 : Number(samplesRaw),
+  n_samples: samplesRaw == null ? 1 : Number(samplesRaw),
   reliability,
 });
 

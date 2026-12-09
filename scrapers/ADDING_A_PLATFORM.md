@@ -24,7 +24,7 @@ export default {
 };
 ```
 
-`fields` 可复用 `_fields.mjs` 的 `COMMON_LISTING_FIELDS` 再追加平台特有项（如贝壳系的"房源核验码"）。
+`fields` 可复用 `scripts/lib/scan-record.mjs` 的 `COMMON_LISTING_FIELDS` 再追加平台特有项（如贝壳系的"房源核验码"）。
 
 ## 2. `detect()` 纪律
 
@@ -65,4 +65,4 @@ node scripts/doctor.mjs
 
 - `scrapers/README.md` 的「当前平台」表加一行；
 - `modes/scan.md` Step 0 的已识别平台清单提及（如改动平台总数）；
-- 涉及新数据源类型时检查 `modes/scan.md` 的 schema 是否需要扩展（schema SoT 在该文件，键名变更需同步 `_fields.mjs`）。
+- 涉及新数据源类型时检查 `modes/scan.md` 的 schema 是否需要扩展（schema SoT 在该文件，键名变更需同步 `scripts/lib/scan-record.mjs`）。

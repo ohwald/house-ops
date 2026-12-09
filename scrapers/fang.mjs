@@ -1,6 +1,6 @@
 // fang.mjs — 房天下（fang.com）。二手房在 esf.{city}.fang.com，新房在 newhouse.{city}.fang.com。
 
-import { COMMON_LISTING_FIELDS } from './_fields.mjs';
+import { COMMON_LISTING_FIELDS } from '../scripts/lib/scan-record.mjs';
 
 export default {
   id: 'fang',

@@ -1,6 +1,8 @@
 // map-page.mjs — 地图页客户端脚本（C3 内部 seam）。
 // 注意：本文件导出的是【字符串】（源码里 ` 与 ${ 带转义），由 map-html.mjs 注入 <script> 标签；
 // 它不由 Node 执行，但 selftest 会对它做语法解析回归。页面决策语义在服务端（decision.mjs）预计算，此处只渲染。
+import { profilePatchScript } from './profile-patch.mjs';
+
 export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
     let profile = INITIAL_DATA.profile || {};
     let watchlist = INITIAL_DATA.watchlist || [];
@@ -465,11 +467,14 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       // 盘口边际趋势（context 层，ADR-0004）：仅 indexed 小区携带；快照过期 → 过期提示而非旧温度
       // （纯字符串拼接，不走模板插值——textContent 路径由浏览器转义，selftest 的 esc 扫描也不涉及）
       if (document.getElementById('m-trend-line')) {
-        const TM = (typeof INITIAL_DATA !== 'undefined' && INITIAL_DATA.trendMeta) || null;
         let tl;
         if (h.trend_label) tl = '趋势数据: ' + h.trend_label + (h.trend_right ? ' · 右侧 ' + h.trend_right + ' 周' : '') + ' · 近12周事件 ' + (h.trend_events ?? '—');
-        else if (TM && TM.stale) tl = '趋势数据已过期（数据日期 ' + TM.as_of + '，' + TM.age_days + ' 天前）——让 agent 刷新后显示，暂不展示旧读数';
-        else tl = '趋势数据: 暂无（让 agent 刷新后显示）';
+        else {
+          const TM = staleTrendMeta();
+          tl = TM
+            ? '趋势数据已过期（数据日期 ' + TM.as_of + '，' + TM.age_days + ' 天前）——让 agent 刷新后显示，暂不展示旧读数'
+            : '趋势数据: 暂无（让 agent 刷新后显示）';
+        }
         document.getElementById('m-trend-line').textContent = tl;
       }
 
@@ -591,18 +596,25 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       document.getElementById('community-modal-mask').classList.remove('open');
     }
 
+    // 过期趋势提示的唯一文案源（房源详情卡与小区视图共用，避免双份漂移）
+    function staleTrendMeta() {
+      const TM = (typeof INITIAL_DATA !== 'undefined' && INITIAL_DATA.trendMeta) || null;
+      return (TM && TM.stale) ? TM : null;
+    }
+
     function communityTrendText(c) {
       if (c.trend && c.trend.label) return '趋势' + c.trend.label + (c.trend.right ? ' · 右侧 ' + c.trend.right + ' 周' : '') + ' · 近12周事件 ' + (c.trend.events ?? '—');
-      const TM = (typeof INITIAL_DATA !== 'undefined' && INITIAL_DATA.trendMeta) || null;
-      if (TM && TM.stale) return '趋势数据已过期（数据日期 ' + TM.as_of + '）——让 agent 刷新';
+      const TM = staleTrendMeta();
+      if (TM) return '趋势数据已过期（数据日期 ' + TM.as_of + '）——让 agent 刷新';
       return '暂无（让 agent 刷新后显示）';
     }
 
-    function communityAuthMark(a) {
+    // 真实性标记唯一文案源（小区视图与对比矩阵共用；对比矩阵用 verbose 后缀）
+    function authMark(a, verbose) {
       if (a === 'verified') return '<span style="color:#4ade80;">已实采 ✓</span>';
       if (a === 'suspect') return '<span style="color:#ffd60a;">待验真 ⚠</span>';
       if (a === 'void') return '<span style="color:#ff6b6b;">作废</span>';
-      return '<span style="color:#ffd60a;">旧数据</span>';
+      return '<span style="color:#ffd60a;">旧数据' + (verbose ? ' · 按存疑对待' : '') + '</span>';
     }
 
     function renderCommunityModal() {
@@ -628,7 +640,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
               '<div class="house-item" data-chouse="' + esc(h.report_no) + '" style="padding:8px 10px;">' +
                 '<div class="house-item-top"><div class="score-badge ' + (h.decision && h.decision.markerCls === 'low' ? 'score-low' : h.decision && h.decision.markerCls === 'high' ? 'score-high' : 'score-mid') + '">' + esc(h.score_global ?? '--') + '</div>' +
                 '<span class="status-tag ' + esc(h.decision ? h.decision.tagCls : '') + '">' + esc(h.decision ? h.decision.tag : '--') + '</span></div>' +
-                '<div class="house-item-title">' + esc(h.report_no) + ' · ' + esc(h.community) + ' ' + communityAuthMark(h.authenticity) + '</div>' +
+                '<div class="house-item-title">' + esc(h.report_no) + ' · ' + esc(h.community) + ' ' + authMark(h.authenticity) + '</div>' +
                 '<div class="house-item-sub">' + esc([h.district, h.area_sqm ? h.area_sqm + '㎡' : null, h.trend_label ? '盘口' + h.trend_label : null].filter(Boolean).join(' · ') || '暂无明细') + '</div>' +
                 '<div class="house-item-price"><div><span class="price-num">' + esc(h.total_price_wan ?? '--') + '</span><span class="price-unit">万</span></div>' +
                 '<span class="unit-price">' + (h.unit_price ? esc(h.unit_price.toLocaleString()) + ' 元/㎡' : '') + '</span></div>' +
@@ -698,11 +710,7 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       });
       thead += '</tr></thead>';
 
-      const authenticityText = h => {
-        if (h.authenticity === 'verified') return '<span style="color:#4ade80;">已实采 ✓</span>';
-        if (h.authenticity === 'suspect') return '<span style="color:#ffd60a;">待验真 ⚠</span>';
-        return '<span style="color:#ffd60a;">旧数据 · 按存疑对待</span>';
-      };
+      const authenticityText = h => authMark(h.authenticity, true);
       const noteShort = h => {
         const t = h.watchlist_note || h.next_action || '';
         return t.length > 42 ? t.slice(0, 42) + '…' : t;
@@ -814,6 +822,9 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       setTimeout(() => { if (leafletMap) leafletMap.invalidateSize(); }, 380);
     }
 
+    // ── 画像 YAML 合并：共享 profile-patch.mjs 的同一纯实现 ──
+    ${profilePatchScript()}
+
     function openProfileDrawer() {
       document.getElementById('drawer-mask').classList.add('open');
       document.getElementById('profile-drawer').classList.add('open');
@@ -848,9 +859,17 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
       });
 
       try {
-        // 纯导出：页面不写仓库里的任何文件，由 agent 写回 config/profile.yml
-        showToast('已导出 profile.yml——请把它交回你的 agent 写回 config/profile.yml');
-        const blob = new Blob([document.getElementById('p-raw-yaml').value], { type: 'text/yaml' });
+        // 纯导出：页面不写仓库里的任何文件，由 agent 写回 config/profile.yml。
+        // 表单修改按 PROFILE_FIELDS 契约合并进 YAML 原文（保注释、保未知字段），
+        // 与服务端 updateProfileFields 同一套行级替换语义；textarea 手改的原文仍是合并基底。
+        const baseYaml = document.getElementById('p-raw-yaml').value;
+        const merged = applyProfilePatchToYaml(baseYaml, patch);
+        if (merged.missing.length) {
+          showToast('已导出，但这些字段原文中无对应行未写入: ' + merged.missing.join(', '), 5000);
+        } else {
+          showToast('已导出 profile.yml（表单修改已合并，注释保留）——请交回你的 agent 写回 config/profile.yml');
+        }
+        const blob = new Blob([merged.text], { type: 'text/yaml' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -997,25 +1016,17 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
 
       list.forEach((h, idx) => {
         const key = [h.city, h.district, h.community].filter(Boolean).join('·');
-        let rawCoord = h.coords || geoCache[key] || geoCache[h.community];
-        if (typeof rawCoord === 'string' && rawCoord.startsWith('[')) {
-          try { rawCoord = JSON.parse(rawCoord); } catch (e) {}
-        }
+        // 坐标已由服务端归一为数值 [lng, lat]（含旧缓存字符串与旧轴序），页面直接取用
+        const rawCoord = h.coords || geoCache[key] || geoCache[h.community];
 
         // 容错基准坐标（如浦东金桥周边微调）—— GCJ-02 原始坐标存入 h._gcj
         let lat = 31.25 + (idx * 0.012), lng = 121.60 + (idx * 0.008);
         if (Array.isArray(rawCoord) && rawCoord.length >= 2) {
-          const c0 = Number(rawCoord[0]);
-          const c1 = Number(rawCoord[1]);
-          if (!isNaN(c0) && !isNaN(c1)) {
-            // 坐标若是 [lng, lat]
-            if (c0 > 70) {
-              lng = c0;
-              lat = c1;
-            } else {
-              lat = c0;
-              lng = c1;
-            }
+          const cLng = Number(rawCoord[0]);
+          const cLat = Number(rawCoord[1]);
+          if (!isNaN(cLng) && !isNaN(cLat)) {
+            lng = cLng;
+            lat = cLat;
           }
         }
         h._gcj = [lat, lng];
