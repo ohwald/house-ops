@@ -34,7 +34,7 @@ import { analyze } from './analysis.mjs';
 import { solarElevation, noiseLevelAt, shadeLineHeight, nearestPointDistance, classifyNoise } from './lib/physics.mjs';
 import { openExternal } from './lib/open-external.mjs';
 import { flag, resolveRoot } from './lib/cli.mjs';
-import { parseFrontmatter, rewriteRefs, assertImportsResolve } from '../tools/package-skill-wb.mjs';
+import { parseFrontmatter } from './lib/frontmatter.mjs';
 import { buildEvidenceName, evidenceDirFor, evidenceEntry, EVIDENCE_TYPES } from './evidence.mjs';
 import { loadScrapers, detectPlatform, liftMobileCity } from '../scrapers/_registry.mjs';
 import {
@@ -1025,7 +1025,10 @@ eq('liftMobileCity（非移动端原样）', liftMobileCity('sh', 'ershoufang/1.
   eq('打包 frontmatter 解析', parseFrontmatter('---\nname: house-ops\nversion: 0.3.1\n---\n'), { name: 'house-ops', version: '0.3.1' });
   eq('CLI 首位旗标不丢失', flag(['--root', '/tmp/x'], 'root'), '/tmp/x');
   eq('CLI 根目录显式覆盖', resolveRoot(import.meta.url, ['--root', '/tmp/x']), '/tmp/x');
-  {
+  // 文件级打包测试只在仓库形态运行；分发包没有 tools/，不能顶层 import 它。
+  const toolsWbPath = join(ROOT, 'tools/package-skill-wb.mjs');
+  if (await stat(toolsWbPath).then(() => true).catch(() => false)) {
+    const { rewriteRefs, assertImportsResolve } = await import(pathToFileURL(toolsWbPath).href);
     const stage = await mkdtemp(join(tmpdir(), 'house-ops-pack-'));
     try {
       await mkdir(join(stage, 'scripts'), { recursive: true });

@@ -59,6 +59,8 @@ const sysFiles = [
   'scripts/map.mjs', 'scripts/trend.mjs', 'scripts/lib/trend.mjs',
   'scripts/rescan.mjs', 'scripts/lib/rescan.mjs',
   'scrapers/_registry.mjs', 'scripts/lib/scan-record.mjs', 'scrapers/ADDING_A_PLATFORM.md',
+  'scripts/lib/cli.mjs', 'scripts/lib/frontmatter.mjs', 'scripts/lib/map-view-model.mjs',
+  'scripts/lib/open-external.mjs', 'scripts/lib/physics.mjs', 'scripts/lib/profile-patch.mjs',
 ];
 for (const f of sysFiles) {
   if (isSkillPackage && REPO_ONLY_FILES.has(f)) continue;

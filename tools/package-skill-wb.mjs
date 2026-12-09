@@ -25,6 +25,9 @@ import { readFile, readdir, stat, mkdir, rm, writeFile, rename } from 'node:fs/p
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildPackage } from './package-skill.mjs';
+import { parseFrontmatter } from '../scripts/lib/frontmatter.mjs';
+
+export { parseFrontmatter };
 
 const run = promisify(execFile);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,18 +35,6 @@ const STAGE = join(ROOT, '.workbuddy/tmp/workbuddy/house-ops');
 const DIST = join(ROOT, 'dist');
 const MAX_ZIP_BYTES = 3 * 1024 * 1024;
 const REQUIRED = ['name', 'display_name', 'display_name_en', 'description', 'description_zh', 'description_en', 'version', 'author'];
-
-// frontmatter 只需要顶层标量；块标量（>-）只判键存在，不解析值
-export function parseFrontmatter(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!m) return null;
-  const out = {};
-  for (const line of m[1].split('\n')) {
-    const kv = /^([a-z][a-z0-9_-]*):(.*)$/i.exec(line);
-    if (kv) out[kv[1]] = kv[2].trim().replace(/^["']|["']$/g, '');
-  }
-  return out;
-}
 
 const TEXT_EXT = new Set(['.md', '.mjs', '.js', '.ts', '.yml', '.yaml', '.json', '.txt', '.html', '.sh', '.py']);
 
