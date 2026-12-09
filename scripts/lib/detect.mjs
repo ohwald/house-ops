@@ -2,7 +2,7 @@
 // 设计要点：平台负载（fields / transaction / notes）每平台只输出一次，URL 清单挂在平台下——
 // 5 条贝壳链接不再灌 5 份相同的提取清单（issue #3：token 经济）。
 
-import { SCAN_BUDGET } from '../../scrapers/_fields.mjs';
+import { SCAN_BUDGET } from './scan-record.mjs';
 
 /**
  * @param {Array<object>} items — 每条 URL 的识别结果，形状：

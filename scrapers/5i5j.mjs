@@ -1,6 +1,6 @@
 // 5i5j.mjs — 我爱我家（5i5j.com）。城市子域名：bj/sh/nj/tj 等。
 
-import { COMMON_LISTING_FIELDS } from './_fields.mjs';
+import { COMMON_LISTING_FIELDS } from '../scripts/lib/scan-record.mjs';
 import { liftMobileCity } from './_registry.mjs';
 
 const RE = /^https?:\/\/([a-z0-9]+)\.5i5j\.com\/?(.*)$/i;

@@ -13,7 +13,7 @@
 | `node scripts/scan.mjs detect <url>...` | 识别平台/页面类型/城市码/房源 ID；**平台负载去重**：同一平台的 `fields`/`transaction`/`notes` 只输出一次，URL 以清单挂在平台下（>3 条链接提示分批） |
 | `node scripts/scan.mjs normalize <record.json>` | 价格单位归一 + 单价一致性检查（记录走 stdout，警告走 stderr） |
 | `node scripts/scan.mjs crosscheck <record.json> --write` | 挂牌价 vs 可比成交偏差与结论，写回 `crosscheck` 字段 |
-| `node scripts/scan.mjs official [关键词] [--market cn\|eu\|apac\|<国别码>]` | 列出政务/官方数据源登记表（默认跨全部登记文件；欧洲见 `templates/official-sources.eu.yml`，亚太见 `templates/official-sources.apac.yml`，tier 字段说明该源能到可靠度四档哪一层）。`granularity` 取值 ∈ `scrapers/_fields.mjs` 的 `SOURCE_GRANULARITIES` 原子档（多粒度为数组，doctor 断言不漂移） |
+| `node scripts/scan.mjs official [关键词] [--market cn\|eu\|apac\|<国别码>]` | 列出政务/官方数据源登记表（默认跨全部登记文件；欧洲见 `templates/official-sources.eu.yml`，亚太见 `templates/official-sources.apac.yml`，tier 字段说明该源能到可靠度四档哪一层）。`granularity` 取值 ∈ `scripts/lib/scan-record.mjs` 的 `SOURCE_GRANULARITIES` 原子档（多粒度为数组，doctor 断言不漂移） |
 | `node scripts/scan.mjs history [关键词] [--stale-days N]` | 无参=房源实体时效表（跨平台/重挂归并）；关键词=单实体时间线与策略信号 |
 | `node scripts/scan.mjs match <record.json>` | 新扫描 vs 全库指纹匹配：识别跨平台同源挂牌与下架重挂 |
 | `node scripts/scan.mjs verify <record.json> [--evidence ev.json]` | 真实性验证判定表：URL实访/小区存在性/挂牌存在性/价格vs均价/单价一致性/满五交叉/混居判别 → provenance 建议 |
@@ -31,7 +31,7 @@
 
 ## 联网预算与中断（status: complete | partial）
 
-预算口径（脚本侧常量：`scrapers/_fields.mjs` 的 `SCAN_BUDGET`；`detect` 超 3 条会 stderr 提示分批）：
+预算口径（脚本侧常量：`scripts/lib/scan-record.mjs` 的 `SCAN_BUDGET`；`detect` 超 3 条会 stderr 提示分批）：
 
 | 约束 | 口径 |
 |---|---|
@@ -64,7 +64,7 @@
 
 ### 扫描记录 schema（`house-ops.scan/1`，本节是 SoT，`scripts/scan.mjs` 按此解析）
 
-> 枚举实现源在 `scrapers/_fields.mjs`：`PAGE_TYPES`（page_type 全集）、`RELIABILITY`（可靠度四档）、`VERDICT_THRESHOLDS`（verdict 阈值）、`SCAN_STATUS`（`status` 全集）、`SCAN_BUDGET`（预算口径）、`SOURCE_GRANULARITIES`（政务源粒度）——doctor 断言本节与之一致，改枚举先改代码导出，再同步本节。
+> 枚举实现源在 `scripts/lib/scan-record.mjs`：`PAGE_TYPES`（page_type 全集）、`RELIABILITY`（可靠度四档）、`VERDICT_THRESHOLDS`（verdict 阈值）、`SCAN_STATUS`（`status` 全集）、`SCAN_BUDGET`（预算口径）、`SOURCE_GRANULARITIES`（政务源粒度）——doctor 断言本节与之一致，改枚举先改代码导出，再同步本节。
 
 ```json
 {

@@ -11,7 +11,10 @@
 //     calibration: { n, hit_rate, badge } }
 // 测试面：scripts/selftest.mjs 的 golden 用例（本文件只导出纯函数，无 IO）。
 
-import { buildEntityHistory } from '../../scrapers/_fields.mjs';
+import { buildEntityHistory, normCommunity } from './scan-record.mjs';
+
+// 身份归一化的唯一实现在 scan-record（指纹匹配/趋势/快照检索共用）；这里转出供既有消费方引用
+export { normCommunity };
 
 export const TREND_SCHEMA = 'house-ops.trend/1';
 
@@ -88,7 +91,6 @@ export function isoWeek(dateStr) {
 
 const weeksBetween = (mondayA, mondayB) => Math.round((new Date(mondayB) - new Date(mondayA)) / 604800000);
 const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
-export const normCommunity = (s) => String(s ?? '').replace(/[\s（）()·、]/g, '').toLowerCase();
 
 // ---------- 记录过滤（ADR-0002：partial / URL 未实访 / provenance void 的不进指数） ----------
 
@@ -115,11 +117,9 @@ export function groupByCommunity(entities) {
   return out;
 }
 
-// 实体价格点：从 listings[].captures 汇总（单价优先，总价兜底）——
-// 不用 buildEntityHistory 的 price_points（后者仅在有 total_price_wan 时填充，unit-only 记录会漏）
+// 实体价格点：直接用 buildEntityHistory 的 price_points（已含 unit-only 采集，单价或总价任一即可）
 function entityPoints(e) {
-  return (e.listings ?? []).flatMap((l) => l.captures ?? [])
-    .map((c) => ({ date: String(c.date ?? ''), unit_price: c.unit_price ?? null, total_price_wan: c.total_price_wan ?? null }))
+  return (e.price_points ?? []).map((p) => ({ date: String(p.date ?? ''), unit_price: p.unit_price ?? null, total_price_wan: p.total_price_wan ?? null }))
     .filter((p) => p.date);
 }
 

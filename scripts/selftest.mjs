@@ -6,26 +6,35 @@
 
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readFile, stat, lstat, realpath } from 'node:fs/promises';
+import { readFile, stat, lstat, realpath, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import {
   finalizeRecord, SCAN_SCHEMA, PAGE_TYPES, RELIABILITY, VERDICT_THRESHOLDS,
   SCAN_STATUS, SCAN_BUDGET, SOURCE_GRANULARITIES,
-  buildPriceHistory, historyKey, listingFingerprint, matchRecord, buildEntityHistory,
-  verifyAuthenticity,
-} from '../scrapers/_fields.mjs';
+  historyKey, listingFingerprint, matchRecord, buildEntityHistory,
+  verifyAuthenticity, assessPriceDeviation, priceDeviationFindings,
+} from './lib/scan-record.mjs';
 import { groupDetections, overBudgetWarning } from './lib/detect.mjs';
 import { checkGranularity, readOfficialSources, filterSources } from './lib/official-sources.mjs';
-import { authenticityFromNote, effectiveProvenance, parseMachineSummary, loadTrendSnapshot } from './lib/data.mjs';
+import {
+  authenticityFromNote, effectiveProvenance, parseMachineSummary, loadTrendSnapshot,
+  STALE_DAYS, readScanCorpus, writeTrendSnapshot, loadWorkspaceData,
+} from './lib/data.mjs';
 import { decide, isUserExcluded, riskLabel, conclusionLabel } from './lib/decision.mjs';
 import { TREND_TEMP_LABEL } from './lib/trend.mjs';
 import { parseProfile, updateProfileFields, PROFILE_FIELDS } from './lib/profile.mjs';
+import { applyProfilePatchToYaml } from './lib/profile-patch.mjs';
 import { routeFor, INTENT_ROUTES } from './lib/intent-routing.mjs';
 import { detectDrift, DRIFT_THRESHOLDS, buildObservations, goalEvidenceMet, shouldReconfirm, reconfirmPrompt } from './lib/drift.mjs';
 import { rentYield, RENT_TIER } from './lib/rent-yield.mjs';
 import { renderMapHtml } from './lib/map-html.mjs';
+import { buildMapViewModel, normalizeCoord, normalizeGeoCache } from './lib/map-view-model.mjs';
 import { analyze } from './analysis.mjs';
-import { solarElevation, noiseLevelAt } from './insight.mjs';
+import { solarElevation, noiseLevelAt, shadeLineHeight, nearestPointDistance, classifyNoise } from './lib/physics.mjs';
+import { openExternal } from './lib/open-external.mjs';
+import { flag, resolveRoot } from './lib/cli.mjs';
+import { parseFrontmatter } from './lib/frontmatter.mjs';
 import { buildEvidenceName, evidenceDirFor, evidenceEntry, EVIDENCE_TYPES } from './evidence.mjs';
 import { loadScrapers, detectPlatform, liftMobileCity } from '../scrapers/_registry.mjs';
 import {
@@ -137,31 +146,6 @@ const has = (name, cond) => { if (!cond) { failed++; console.error(`⛔ ${name}`
   has('单价 vs 总价/面积 偏差告警', warnings.some((w) => w.includes('>5%')));
 }
 
-// ---------- 价格历史（buildPriceHistory：追加式时间线 + 时效/策略信号） ----------
-
-{
-  const recs = [
-    { platform: 'lianjia', listing_id: 'A', community: '测试小区', district: '浦东', scanned_at: '2026-08-01', listing: { total_price_wan: 520, unit_price: 50000, viewings_30d: 100, price_change_count: 1 } },
-    { platform: 'lianjia', listing_id: 'A', community: '测试小区', district: '浦东', scanned_at: '2026-08-15', listing: { total_price_wan: 505, unit_price: 48500, viewings_30d: 140, price_change_count: 2 } },
-    { platform: 'lianjia', listing_id: 'B', community: '别的小区', scanned_at: '2026-09-01', listing: { total_price_wan: 600 } },
-  ];
-  const hs = buildPriceHistory(recs, { staleDays: 14, today: '2026-09-07' });
-  eq('键数', hs.length, 2);
-  const a = hs.find((h) => h.key === 'lianjia:A');
-  eq('时间线升序', a.captures.map((c) => c.date), ['2026-08-01', '2026-08-15']);
-  eq('价差 -15 万', a.summary.price_delta_wan, -15);
-  eq('价差 -2.9%', a.summary.price_delta_pct, -2.9);
-  eq('带看增量 +40', a.summary.viewings_30d_delta, 40);
-  eq('调价次数增量 +1', a.summary.price_change_count_delta, 1);
-  eq('14 天阈值：23 天前 → 过期', [a.summary.days_since_last_capture, a.summary.stale], [23, true]);
-  const b = hs.find((h) => h.key === 'lianjia:B');
-  eq('6 天前未过期', [b.summary.days_since_last_capture, b.summary.stale], [6, false]);
-  eq('单采集价差为 null', b.summary.price_delta_wan, null);
-  eq('historyKey 回退 url', historyKey({ platform: 'fang', url: 'https://x/1' }), 'fang:https://x/1');
-  // 排序：最久未采在前（时效提醒的优先级）
-  eq('过期优先排序', hs[0].key, 'lianjia:A');
-}
-
 // ---------- 房源实体（跨平台/重挂关联） ----------
 
 const unitA = (platform, id, date, price) => ({
@@ -190,8 +174,12 @@ const unitA = (platform, id, date, price) => ({
   eq('两键归并为 1 实体', es.length, 1);
   eq('实体跨平台标记', [es[0].summary.listing_count, es[0].summary.cross_platform], [2, true]);
   eq('实体含两键', es[0].summary.listing_keys.sort().join('|'), 'beike:999888777|lianjia:107115820274');
-  // 单价采集价差 null（继承 buildPriceHistory 语义）
-  eq('实体单时点价差 null', buildEntityHistory([corpus[0]])[0].summary.price_delta_wan, null);
+  eq('historyKey 回退 url', historyKey({ platform: 'fang', url: 'https://x/1' }), 'fang:https://x/1');
+  // 纯单价采集也进入实体价格点（趋势引擎直接复用，不再绕行 captures）
+  const unitOnly = { platform: 'fang', listing_id: 'unit-only', scanned_at: '2026-09-08', community: '测试小区', listing: { unit_price: 48000 } };
+  const unitEntity = buildEntityHistory([unitOnly])[0];
+  eq('纯单价记录进入实体价格点', unitEntity.price_points, [{ date: '2026-09-08', listing_key: 'fang:unit-only', total_price_wan: null, unit_price: 48000 }]);
+  eq('实体单时点总价价差 null', buildEntityHistory([corpus[0]])[0].summary.price_delta_wan, null);
 
   // null-fingerprint 组守卫（2026-10-26 实测崩溃：无 listing 的小区页/复扫记录先建 _fp:null 组，
   // 之后的可指纹记录 find 时 touch g._fp.community 崩溃——修复后正确跳过 null 组）
@@ -474,6 +462,29 @@ eq('无行报告 void 直通', effectiveProvenance({ provenance: 'void' }, null)
 
 // loadTrendSnapshot：CI 无用户数据 → 目录不存在返回 null（stats 冒烟依赖此路径）
 eq('loadTrendSnapshot 缺目录 → null（不崩溃）', await loadTrendSnapshot(join(ROOT, 'data', 'trend-not-exist')), null);
+eq('共享时效阈值', STALE_DAYS, 14);
+
+{
+  const dir = await mkdtemp(join(tmpdir(), 'house-ops-data-'));
+  try {
+    const scansDir = join(dir, 'data', 'scans');
+    const trendDir = join(dir, 'data', 'trend');
+    await mkdir(scansDir, { recursive: true });
+    await writeFile(join(scansDir, 'b.json'), JSON.stringify({ listing_id: 'b' }));
+    await writeFile(join(scansDir, 'a.json'), JSON.stringify({ listing_id: 'a' }));
+    await writeFile(join(scansDir, 'bad.json'), '{bad');
+    const bad = [];
+    const corpus = await readScanCorpus(scansDir, { onBadFile: (x) => bad.push(x.file) });
+    eq('扫描语料按文件名排序且坏文件可观测', [corpus.map((r) => r.listing_id), bad], [['a', 'b'], ['bad.json']]);
+    const file = await writeTrendSnapshot(trendDir, { as_of: '2026-12-01', communities: {} });
+    eq('快照写入唯一文件名契约', file.endsWith(join('trend', 'index-2026-12-01.json')), true);
+    eq('快照写后可读', (await loadTrendSnapshot(trendDir, { today: '2026-12-09' })).snapshot.as_of, '2026-12-01');
+    const empty = await loadWorkspaceData(join(dir, 'missing'));
+    eq('工作区缺失数据统一降级为空集合', [empty.reports, empty.watchlist, empty.intents, empty.rawProfile], [[], [], [], '']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 // ---------- 决策分层唯一实现（decision.mjs：四档 pill / 状态标签 / 标记档） ----------
 
@@ -531,6 +542,9 @@ eq('conclusion 未知回原值', conclusionLabel('mystery'), 'mystery');
   eq('PROFILE_FIELDS 表单 id 全部存在于页面骨架',
     PROFILE_FIELDS.every(f => (Array.isArray(f.form) ? f.form : f.form ? [f.form] : []).every(id => html.includes(`id="${id}"`))), true);
   has('详情卡有盘口趋势行（m-trend-line）', html.includes('id="m-trend-line"'), true);
+  const handlerNames = [...new Set([...html.matchAll(/\son[a-z]+\s*=\s*["']([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]))];
+  const missingHandlers = handlerNames.filter((name) => !new RegExp(`\\bfunction\\s+${name}\\s*\\(`).test(PAGE_SCRIPT));
+  eq('地图内联事件目标均在 PAGE_SCRIPT 定义', missingHandlers, []);
   has('温度不再经页面查找表（label 服务端预计算，页面无 TREND_TEMP_LABEL）', !html.includes('TREND_TEMP_LABEL'), true);
 
   // ---------- UI 文案守卫（docs/ui-copy.md）：内部术语不得出现在用户可见文案 ----------
@@ -552,6 +566,25 @@ eq('conclusion 未知回原值', conclusionLabel('mystery'), 'mystery');
     has(`地图可见文案无内部术语 ${label}`, !re.test(visibleCopy), true);
   }
   has('地图可见文案确有中文界面（防守卫空转）', /筛选与地图图层/.test(visibleCopy) && /优先推荐/.test(visibleCopy), true);
+}
+
+// ---------- 地图视图模型（纯 interface：合并 / 坐标归一 / 批量趋势挂载） ----------
+
+{
+  eq('坐标兼容字符串与轴序', [normalizeCoord('[121.4,31.2]'), normalizeCoord([31.2, 121.4])], [[121.4, 31.2], [121.4, 31.2]]);
+  eq('非法坐标被丢弃', normalizeCoord('not-a-coordinate'), null);
+  eq('地理缓存统一数值坐标', normalizeGeoCache({ a: '[121.4,31.2]', bad: 'x' }), { a: [121.4, 31.2] });
+  const vm = buildMapViewModel({
+    reports: [{ report_no: '001', community: '测试小区', city: '上海', district: '浦东', score_global: 4.2, authenticity: 'verified' }],
+    watchlist: [{ no: '001', score: '4.5', note: '✅ 可约看', authenticity: 'verified' }],
+    intents: [{ name: '测试小区', linkedNos: ['001'] }],
+    rawProfile: 'buyer:\n  work_location: 人民广场\n  work_location_coords: [121.47, 31.23]\n',
+    geoCache: { '上海·浦东·测试小区': '[121.4,31.2]' },
+  });
+  eq('视图模型保留输出契约', Object.keys(vm).sort(), ['amapKey', 'amapSecurity', 'geoCache', 'intents', 'profile', 'rawYaml', 'reports', 'trendMeta', 'watchlist', 'workAnchor']);
+  eq('清单评分覆盖报告评分', vm.reports[0].score_global, 4.5);
+  eq('服务端预计算决策与归一坐标', [vm.reports[0].decision.tier, vm.reports[0].coords], ['rec', [121.4, 31.2]]);
+  eq('小区意向挂接房源', vm.intents[0].houses.length, 1);
 }
 
 // ---------- 坐标转换（geo-transform.mjs：GCJ-02 ↔ WGS-84，Google 底图重投影的底座） ----------
@@ -654,6 +687,16 @@ eq('往返 锚点坐标', p2.buyer.work_location_coords, [121.4737, 31.2304]);
       return out.applied.length === 1 && !out.missing.length;
     }), true);
 
+  const clientPatch = applyProfilePatchToYaml(profileYaml, {
+    buyer: { work_location: '徐家汇', commute_max_minutes: 45 },
+    budget: { total_range_wan: [380, 560] },
+  });
+  eq('客户端画像 patch 与服务端结果一致', clientPatch.text, updateProfileFields(profileYaml, {
+    buyer: { work_location: '徐家汇', commute_max_minutes: 45 },
+    budget: { total_range_wan: [380, 560] },
+  }).text);
+  has('空原文也能合成可解析画像 YAML', parseProfile(applyProfilePatchToYaml('', { buyer: { work_location: '人民广场' } }).text).buyer.work_location === '人民广场');
+
   // 多市场段：欧洲市场的 market.* 键必须可解析、可往返
   const euYaml = `market:
   code: uk  # 英格兰与威尔士
@@ -743,6 +786,9 @@ const baseRec = (over = {}) => ({
   // 线声源衰减：次干道 65dB@20m → 95m 处 ≈ 58.2dB
   eq('噪音 95m 衰减（65→58dB）', noiseLevelAt(65, 95), 58);
   eq('噪音 20m 基准不衰减', noiseLevelAt(70, 20), 70);
+  eq('遮挡线共享公式', Math.round(shadeLineHeight(54, 45, 38.6) * 10) / 10, 18.1);
+  has('最近距离计算有效', nearestPointDistance(31.23, 121.47, [{ lat: 31.23, lon: 121.47 }]) === 0);
+  eq('GB 3096 分级与超上限', [classifyNoise(60)?.[0], classifyNoise(75)], ['4a类(主干道旁)', null]);
 }
 
 // ---------- 分类分析引擎（012 案例复刻：户型/流动性/观点提炼） ----------
@@ -769,6 +815,13 @@ const baseRec = (over = {}) => ({
   has('流动性：脱敏成交不当作 0 套', !/成交 0 套/.test(liq));
   const price = r.findings['价格'].map((x) => x.level + ':' + x.title).join(',');
   has('价格：低于均价 11.9% 判 good', price.includes('good:挂牌低于小区均价 11.9%'));
+  const sunlight = analyze({ ...rec, listing: { ...rec.listing, floor: '中楼层/共18层' } }, {
+    evidence: { ...evidence, sun_spacing: 45, south_floors: 18 },
+  });
+  has('完整日照证据不再触发 D2R 崩溃', sunlight.findings['日照采光'].some((x) => x.title.includes('大寒日正午')));
+  eq('偏离计算单一实现', assessPriceDeviation(47525, 53924).deviation_pct, -11.9);
+  eq('偏离边界分档', [assessPriceDeviation(90, 100).status, assessPriceDeviation(80, 100).status], ['warn', 'fail']);
+  has('价格发现复用同一偏离百分比', priceDeviationFindings(rec, evidence)[0].title.includes('11.9%'));
   has('观点提炼：事实句（动态天数+数字齐备）', r.viewpoint.fact.startsWith('示范海棠湾(三期) · 挂牌 480 万 · 47,525 元/㎡ · 101㎡ 3室1厅 · 已挂牌') && /带看 193 次/.test(r.viewpoint.fact));
   has('观点提炼：代价句含伪多房', /伪多房/.test(r.viewpoint.cost));
   has('观点提炼：结论句含备注观点', r.viewpoint.verdict.length > 10);
@@ -968,18 +1021,36 @@ eq('liftMobileCity（非移动端原样）', liftMobileCity('sh', 'ershoufang/1.
     has('AGENTS.md 未镜像进技能目录（防 PROJECT_ROOT 掉进去）', leaked === false);
   }
 
+  // WorkBuddy 打包器：通过导出的纯/文件 interface 测试，不再复制 frontmatter 解析器。
+  eq('打包 frontmatter 解析', parseFrontmatter('---\nname: house-ops\nversion: 0.3.1\n---\n'), { name: 'house-ops', version: '0.3.1' });
+  eq('CLI 首位旗标不丢失', flag(['--root', '/tmp/x'], 'root'), '/tmp/x');
+  eq('CLI 根目录显式覆盖', resolveRoot(import.meta.url, ['--root', '/tmp/x']), '/tmp/x');
+  // 文件级打包测试只在仓库形态运行；分发包没有 tools/，不能顶层 import 它。
+  const toolsWbPath = join(ROOT, 'tools/package-skill-wb.mjs');
+  if (await stat(toolsWbPath).then(() => true).catch(() => false)) {
+    const { rewriteRefs, assertImportsResolve } = await import(pathToFileURL(toolsWbPath).href);
+    const stage = await mkdtemp(join(tmpdir(), 'house-ops-pack-'));
+    try {
+      await mkdir(join(stage, 'scripts'), { recursive: true });
+      await mkdir(join(stage, 'lib'), { recursive: true });
+      await writeFile(join(stage, 'scripts', 'a.mjs'), "import { x } from './lib/b.mjs';\n");
+      await writeFile(join(stage, 'lib', 'b.mjs'), 'export const x = 1;\n');
+      await rewriteRefs(stage);
+      has('打包引用改写为压平后的路径', (await readFile(join(stage, 'scripts', 'a.mjs'), 'utf8')).includes("../lib/b.mjs"));
+      await assertImportsResolve(stage);
+      has('压平后的相对 import 全部可解析', true);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
+
   // WorkBuddy 市场清单：平台按 SKILL.md 的 frontmatter 校验，缺一个字段就直接拒收 ZIP。
   // version 又是第五处版本号（前四处见下面 plugin/marketplace/codex），漂移了用户装到的版本
   // 就和仓库对不上——所以在这里一并钉住，别等到上传才发现。
   {
     const skillMd = join(ROOT, '.agents/skills/house-ops/SKILL.md');
     if (await stat(skillMd).then(() => true).catch(() => false)) {
-      const fmText = /^---\r?\n([\s\S]*?)\r?\n---/.exec(await readFile(skillMd, 'utf8'))?.[1] ?? '';
-      const fm = {};
-      for (const line of fmText.split('\n')) {
-        const kv = /^([a-z][a-z0-9_-]*):(.*)$/i.exec(line);
-        if (kv) fm[kv[1]] = kv[2].trim().replace(/^["']|["']$/g, '');
-      }
+      const fm = parseFrontmatter(await readFile(skillMd, 'utf8')) ?? {};
       const required = ['name', 'display_name', 'display_name_en', 'description',
         'description_zh', 'description_en', 'version', 'author'];
       eq('SKILL.md 含 WorkBuddy 市场必填字段', required.filter((k) => !fm[k]), []);
@@ -1124,39 +1195,22 @@ eq('liftMobileCity（非移动端原样）', liftMobileCity('sh', 'ershoufang/1.
 }
 
 // ---------- dashboard 打开外部链接：命令注入防回归 ----------
-// openExternal 会被喂抓取来的房源链接。旧实现把它们拼进 exec 的 shell 字符串，
-// 只转义了双引号，挡不住 `; rm -rf` / $(...) / 反引号。现在跑真实函数验证行为。
+// 直接测 open-external.mjs 的公开 interface；不再从 dashboard 源码数大括号拼接函数。
 {
-  const dashSrc = await readFile(join(ROOT, 'scripts', 'dashboard.mjs'), 'utf8');
-  has('dashboard 不把外部目标拼进 shell 字符串', !/exec\(\s*`[^`]*\$\{/.test(dashSrc));
-  has('dashboard 打开外部目标走 execFile（参数不经 shell）', /execFile\(/.test(dashSrc));
-
-  const fnStart = dashSrc.indexOf('function openExternal(target) {');
-  has('能定位到 openExternal', fnStart > 0);
-  if (fnStart > 0) {
-    let depth = 0, i = dashSrc.indexOf('{', fnStart);
-    for (; i < dashSrc.length; i++) {
-      if (dashSrc[i] === '{') depth++;
-      else if (dashSrc[i] === '}') { depth--; if (!depth) break; }
-    }
-    const constSrc = dashSrc.split('\n').filter(l => /^const (HTTP_URL|ANY_SCHEME) =/.test(l)).join('\n');
-    const calls = [], errs = [];
-    const openExternal = new Function(
-      'ROOT', 'resolve', 'sep', 'fileURLToPath', 'pathToFileURL', 'existsSync', 'execFile', 'console', 'URL',
-      `${constSrc}\n${dashSrc.slice(fnStart, i + 1)}\nreturn openExternal;`,
-    )(ROOT, resolve, sep, fileURLToPath, pathToFileURL, existsSync,
-      (_c, a, cb) => { calls.push(a); cb?.(null); }, { error: m => errs.push(m) }, URL);
-
-    for (const target of ['https://example.com/listing/1', 'AGENTS.md']) {
-      calls.length = 0;
-      openExternal(target);
-      has(`openExternal 放行正常目标：${target.slice(0, 30)}`, calls.length === 1);
-    }
-    for (const target of ['; rm -rf /', '$(whoami)', '`id`', 'javascript:alert(1)', 'smb://evil/share', resolve(ROOT, '../outside.md')]) {
-      calls.length = 0; errs.length = 0;
-      openExternal(target);
-      has(`openExternal 拦下恶意/越界目标：${target.slice(0, 26)}`, calls.length === 0 && errs.length === 1);
-    }
+  const calls = [], errs = [];
+  const fakeExec = (_cmd, args, cb) => { calls.push(args); cb?.(null); };
+  const run = (target) => openExternal(target, {
+    root: ROOT, execFile: fakeExec, fileExists: existsSync, onError: (m) => errs.push(m),
+  });
+  for (const target of ['https://example.com/listing/1', 'AGENTS.md']) {
+    calls.length = 0; errs.length = 0;
+    run(target);
+    has(`openExternal 放行正常目标：${target.slice(0, 30)}`, calls.length === 1 && errs.length === 0);
+  }
+  for (const target of ['; rm -rf /', '$(whoami)', '`id`', 'javascript:alert(1)', 'smb://evil/share', resolve(ROOT, '../outside.md')]) {
+    calls.length = 0; errs.length = 0;
+    run(target);
+    has(`openExternal 拦下恶意/越界目标：${target.slice(0, 26)}`, calls.length === 0 && errs.length === 1);
   }
 }
 

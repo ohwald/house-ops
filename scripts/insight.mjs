@@ -14,27 +14,13 @@
 //          OSRM 免费实例车行时间 × 高峰系数（公共交通不可用，走浏览器高德）
 
 import { num } from './lib/data.mjs';
+import { flag } from './lib/cli.mjs';
+import {
+  solarElevation, shadeLineHeight, noiseLevelAt, nearestPointDistance,
+  classifyNoise, NOISE_REF, RAILWAY_DB, GB3096,
+} from './lib/physics.mjs';
 const SUN_TAB = { '2027-01-20': '大寒日', '2026-12-21': '冬至日' };
-const D2R = Math.PI / 180;
-
-// NOAA 简化太阳位置算法（2026-09-09 实测 vs 公开天文值误差 <0.3°）
-function noonElevationAndDecl(latDeg, dateStr) {
-  const d = (new Date(dateStr + 'T12:00:00+08:00') - new Date('2000-01-01T12:00:00Z')) / 86400000;
-  const g = ((357.529 + 0.98560028 * d) % 360) * D2R;
-  const q = (280.459 + 0.98564736 * d) % 360;
-  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * D2R;
-  const e = (23.439 - 0.00000036 * d) * D2R;
-  const dec = Math.asin(Math.sin(e) * Math.sin(L)) * 180 / Math.PI;
-  const latR = latDeg * D2R;
-  const elev = Math.asin(Math.sin(latR) * Math.sin(dec * D2R) + Math.cos(latR) * Math.cos(dec * D2R)) * 180 / Math.PI;
-  return { dec, elev };
-}
-// 任意时刻太阳高度角（时角 ω = 15°×(小时-12)）
-function elevationAt(latDeg, dec, hour) {
-  const latR = latDeg * D2R;
-  const w = (hour - 12) * 15 * D2R;
-  return Math.asin(Math.sin(latR) * Math.sin(dec * D2R) + Math.cos(latR) * Math.cos(dec * D2R) * Math.cos(w)) * 180 / Math.PI;
-}
+const D2R = Math.PI / 180; // 仅用于影长换算（遮挡线换算已收口到 lib/physics.mjs）
 
 
 // Overpass 多镜像轮询（主站限频时自动降级，全部失败才报错）
@@ -60,10 +46,8 @@ async function overpassQuery(query, attempts = 2) {
   throw lastErr ?? new Error('全部镜像失败');
 }
 function argVal(argv, key, dflt = null) {
-  const i = argv.indexOf(key);
-  if (i < 0) return dflt;
-  const v = argv[i + 1];
-  return v && !v.startsWith('--') ? v : dflt;
+  // 统一走 lib/cli 的旗标解析（含首位置旗标读取的历史怪癖修复）
+  return flag(argv, key.replace(/^--/, ''), dflt);
 }
 
 // ---------- sun ----------
@@ -81,7 +65,7 @@ function cmdSun(argv) {
   const fm = floors.match(/(\d+)(?:-(\d+))?/);
   const f1 = num(fm?.[1]) ?? 1;
   const f2 = num(fm?.[2]) ?? f1;
-  const { dec, elev: noonElev } = noonElevationAndDecl(lat, date);
+  const noonElev = solarElevation(lat, date, 12);
   const Hs = southFloors * 3; // 南楼高度（3m/层，估）
   const shadowLen = Hs / Math.tan(noonElev * D2R);
 
@@ -94,8 +78,8 @@ function cmdSun(argv) {
     const sill = (f - 1) * 3 + 0.9; // 窗台高（估）
     let lit = 0;
     const marks = hours.map((h) => {
-      const elev = elevationAt(lat, dec, h);
-      const shadeTop = Hs - spacing * Math.tan(elev * D2R); // 该时刻遮挡线高度
+      const elev = solarElevation(lat, date, h);
+      const shadeTop = shadeLineHeight(Hs, spacing, elev); // 该时刻遮挡线高度
       const shaded = shadeTop > sill;
       if (!shaded) lit++;
       return shaded ? '□' : '■';
@@ -107,15 +91,7 @@ function cmdSun(argv) {
 }
 
 // ---------- noise ----------
-const NOISE_REF = [ // [OSM highway 正则, 基准 dB@20m, 名称]
-  [/^motorway|^motorway_link/, 75, '高速/快速路'],
-  [/^trunk/, 73, '国道/主干道'],
-  [/^primary/, 70, '主干道'],
-  [/^secondary/, 65, '次干道'],
-  [/^tertiary/, 60, '支路'],
-];
-const RAILWAY_DB = 78; // 铁路基准 dB@20m
-const GB3096 = [ ['4a类(主干道旁)', 70], ['3类(工业区)', 65], ['2类(居住)', 60] ];
+// 分级参考表（NOISE_REF / RAILWAY_DB / GB3096）已收口到 scripts/lib/physics.mjs。
 
 function cmdNoise(argv) {
   const lat = num(argVal(argv, '--lat'));
@@ -129,18 +105,12 @@ function cmdNoise(argv) {
     const rows = [];
     for (const w of ways) {
       const t = w.tags ?? {};
-      const la1 = lat * D2R, lo1 = lng * D2R;
-      let best = 1e9;
-      for (const pt of w.geometry) {
-        const la2 = pt.lat * D2R, lo2 = pt.lon * D2R;
-        const a = Math.sin((la2 - la1) / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin((lo2 - lo1) / 2) ** 2;
-        best = Math.min(best, 2 * 6371000 * Math.asin(Math.sqrt(a)));
-      }
+      const best = nearestPointDistance(lat, lng, w.geometry);
       const isRail = Boolean(t.railway);
       const ref = NOISE_REF.find(([re]) => re.test(t.highway ?? ''));
       const db20 = isRail ? RAILWAY_DB : (ref ? ref[1] : null);
       if (db20 == null) continue;
-      const db = Math.round(db20 - 10 * Math.log10(Math.max(best, 20) / 20)); // 线声源：距离倍增约 -3dB
+      const db = noiseLevelAt(db20, best); // 线声源：距离倍增约 -3dB
       rows.push({ kind: isRail ? '铁路/轨道' : (ref ? ref[2] : t.highway), name: t.name ?? '无名', dist: Math.round(best), db });
     }
     if (!rows.length) { console.log('  ✅ 半径内未发现主干道以上道路或铁路——噪音预期良好（仍需带看实测）'); return; }
@@ -148,7 +118,7 @@ function cmdNoise(argv) {
     const worst = rows.reduce((a, b) => (b.db > a.db ? b : a), rows[0]);
     console.log('  最近噪音源（按距离排序，最多 6 条）:');
     for (const r of rows.slice(0, 6)) console.log(`    ${r.kind}「${r.name}」 ${r.dist}m ≈ ${r.db}dB(昼间推算)`);
-    const gb = GB3096.find(([, lim]) => worst.db <= lim);
+    const gb = classifyNoise(worst.db);
     console.log(`  主导源: ${worst.kind} ${worst.db}dB → ${gb ? gb[0] : '超 4a 类限值'}（昼间限值 ${gb ? gb[1] : 70}dB）`);
     console.log('  ⚠ 规划中道路/铁路不在 OSM——政府公示另行核查；噪音敏感户带看分贝计实测');
   }).catch((e) => { console.error('⛔ Overpass 查询失败:', e.message); process.exit(1); });
@@ -164,15 +134,9 @@ function cmdSpacing(argv) {
   console.log(`【推算】${lat},${lng} 半径 ${radius}m 建筑轮廓（OSM 覆盖度有限——层数标注常缺失，间距建议高德卫星图测距复核）`);
   overpassQuery(q).then(d => {
     const ways = (d.elements ?? []).filter(e => e.type === 'way' && e.geometry);
-    const la1 = lat * D2R, lo1 = lng * D2R;
     const rows = [];
     for (const w of ways) {
-      let best = 1e9;
-      for (const pt of w.geometry) {
-        const la2 = pt.lat * D2R, lo2 = pt.lon * D2R;
-        const a = Math.sin((la2 - la1) / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin((lo2 - lo1) / 2) ** 2;
-        best = Math.min(best, 2 * 6371000 * Math.asin(Math.sqrt(a)));
-      }
+      const best = nearestPointDistance(lat, lng, w.geometry);
       const lv = w.tags?.['building:levels'];
       rows.push({ dist: Math.round(best), levels: lv ? Number(lv) : null, name: w.tags?.name ?? '' });
     }
@@ -201,14 +165,7 @@ function cmdCommute(argv) {
   }).catch((e) => { console.error('⛔ OSRM 查询失败:', e.message); process.exit(1); });
 }
 
-// 任意日期/时刻的太阳高度角（度）：dateStr=YYYY-MM-DD，hour=当地时(24h 制)
-export function solarElevation(latDeg, dateStr, hour = 12) {
-  const { dec } = noonElevationAndDecl(latDeg, dateStr);
-  return elevationAt(latDeg, dec, hour);
-}
-export function noiseLevelAt(db20, distM) {          // 线声源距离衰减
-  return Math.round(db20 - 10 * Math.log10(Math.max(distM, 20) / 20));
-}
+// 物理实现已收口到 scripts/lib/physics.mjs（solarElevation / noiseLevelAt 等），此处仅保留 CLI。
 
 const [cmd, ...argv] = process.argv.slice(2);
 const main = { sun: cmdSun, noise: cmdNoise, spacing: cmdSpacing, commute: cmdCommute };

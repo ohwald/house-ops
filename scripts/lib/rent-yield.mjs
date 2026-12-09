@@ -3,7 +3,7 @@
 // 纪律：租金最高只到「挂牌数据」档，绝不作为成交锚点或合理价区间的输入。
 // 单位：total_price 与 monthly_rent 须为同一本币整额单位（调用方按 market.price_scale 换算）。
 
-import { RELIABILITY } from '../../scrapers/_fields.mjs';
+import { RELIABILITY } from './scan-record.mjs';
 
 function round(v, digits) {
   const f = 10 ** digits;
@@ -15,7 +15,7 @@ function isPositiveNumber(v) {
 }
 
 // 租金数据没有官方开放的逐笔成交口径，档位上限恒为「挂牌数据」。
-// 可靠度枚举单一来源：scrapers/_fields.mjs 的 RELIABILITY（从高到低），避免枚举副本漂移。
+// 可靠度枚举单一来源：scripts/lib/scan-record.mjs 的 RELIABILITY（从高到低），避免枚举副本漂移。
 export const RENT_TIER = RELIABILITY[1];
 export const RENT_MIN_SAMPLES = 1;
 

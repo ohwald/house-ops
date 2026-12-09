@@ -3,7 +3,7 @@
 
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SOURCE_GRANULARITIES } from '../../scrapers/_fields.mjs';
+import { SOURCE_GRANULARITIES } from './scan-record.mjs';
 
 export const REGISTRY_FILE_RE = /^official-sources\.([a-z0-9_-]+)\.yml$/;
 

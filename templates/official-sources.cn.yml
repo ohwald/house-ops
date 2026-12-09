@@ -7,7 +7,7 @@
 # 字段约定：
 #   data       该源公开的数据类型（内联数组）
 #   granularity 数据粒度：内联数组，取值 ∈ 单套级|地块级|楼盘级|小区级|街区级|片区级|区级|全市级|全国级
-#                 （枚举 SoT：scrapers/_fields.mjs 的 SOURCE_GRANULARITIES；doctor 断言本表不漂移）
+#                 （枚举 SoT：scripts/lib/scan-record.mjs 的 SOURCE_GRANULARITIES；doctor 断言本表不漂移）
 #   access     访问方式：免登录 | 需注册 | 需现场/窗口 | 未知
 #   verify_before_use 恒为 true——登记 ≠ 核实
 # 补充新城市：检索「城市名 + 住建委/房地产交易中心」的官方域名，核实后按现有格式补入。

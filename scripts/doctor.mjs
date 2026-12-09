@@ -5,11 +5,14 @@
 
 import { access, readdir, readFile, stat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SCAN_SCHEMA, PAGE_TYPES, RELIABILITY, SCAN_STATUS } from '../scrapers/_fields.mjs';
+import { fileURLToPath } from 'node:url';
+import { SCAN_SCHEMA, PAGE_TYPES, RELIABILITY, SCAN_STATUS } from './lib/scan-record.mjs';
 import { TREND_CONSTANTS } from './lib/trend.mjs';
 import { INTENT_ROUTES } from './lib/intent-routing.mjs';
-import { checkGranularity } from './lib/official-sources.mjs';
+import { checkGranularity, readOfficialSources, REGISTRY_FILE_RE } from './lib/official-sources.mjs';
+import { parseWatchlist } from './lib/data.mjs';
+import { parseProfile } from './lib/profile.mjs';
+import { loadScrapers } from '../scrapers/_registry.mjs';
 
 const root = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
@@ -55,7 +58,9 @@ const sysFiles = [
   'scripts/lib/intent-routing.mjs', 'scripts/lib/drift.mjs', 'scripts/drift.mjs', 'scripts/dashboard.mjs',
   'scripts/map.mjs', 'scripts/trend.mjs', 'scripts/lib/trend.mjs',
   'scripts/rescan.mjs', 'scripts/lib/rescan.mjs',
-  'scrapers/_registry.mjs', 'scrapers/_fields.mjs', 'scrapers/ADDING_A_PLATFORM.md',
+  'scrapers/_registry.mjs', 'scripts/lib/scan-record.mjs', 'scrapers/ADDING_A_PLATFORM.md',
+  'scripts/lib/cli.mjs', 'scripts/lib/frontmatter.mjs', 'scripts/lib/map-view-model.mjs',
+  'scripts/lib/open-external.mjs', 'scripts/lib/physics.mjs', 'scripts/lib/profile-patch.mjs',
 ];
 for (const f of sysFiles) {
   if (isSkillPackage && REPO_ONLY_FILES.has(f)) continue;
@@ -70,29 +75,18 @@ for (const f of sysFiles) {
   }
 }
 
-// 1b. 平台模块：registry 遇坏模块只打警告并跳过（识别静默降级 generic），doctor 必须把它变成阻塞项
+// 1b. 平台模块：经 registry 加载器（scan/detect 同一实现）统一装载，坏模块会被 registry
+// 打警告并跳过（识别静默降级 generic），doctor 必须把它变成阻塞项
 {
-  const expected = ['5i5j', 'anjuke', 'beike', 'fang', 'lianjia']; // 已登记平台的基线，缺一个即 ⛔
   const dir = join(root, 'scrapers');
   const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith('.mjs') && !f.startsWith('_'));
-  const broken = [];
-  const ids = [];
-  for (const f of files) {
-    try {
-      const mod = await import(pathToFileURL(join(dir, f)).href);
-      const s = mod.default;
-      if (!s || !s.id || typeof s.detect !== 'function') { broken.push(`${f}（default export 需为 { id, detect }）`); continue; }
-      ids.push(s.id);
-    } catch (err) {
-      broken.push(`${f}（加载失败: ${err.message}）`);
-    }
-  }
-  check(broken.length ? 'fail' : 'pass', `平台模块可加载（${files.length} 个）`,
-    broken.length ? `${broken.join('; ')}——识别会静默退回 generic` : files.join(', '));
-  const missing = expected.filter((id) => !ids.includes(id));
-  check(missing.length ? 'fail' : 'pass', '平台模块基线',
-    missing.length ? `缺失平台模块: ${missing.join(', ')}——识别会静默退回 generic，按 scrapers/ADDING_A_PLATFORM.md 补回`
-      : `已登记 ${ids.length} 个（含基线 ${expected.join('/')}）`);
+  const scrapersMap = await loadScrapers(dir);
+  const ids = [...scrapersMap.keys()];
+  const brokenCount = files.length - ids.length;
+  check(brokenCount === 0 ? 'pass' : 'fail', `平台模块可加载（${files.length} 个）`,
+    brokenCount > 0 ? `${brokenCount} 个模块加载失败或被跳过（见 registry 警告）——识别会静默退回 generic` : files.join(', '));
+  check(ids.length ? 'pass' : 'fail', '平台模块基线',
+    ids.length ? `已登记 ${ids.length} 个（${ids.join('/')}）` : '没有任何平台模块注册成功——按 scrapers/ADDING_A_PLATFORM.md 补回');
 }
 
 // 2. 技能符号链接（分发副本自带 SKILL.md，不需要各客户端软链）
@@ -112,7 +106,7 @@ const profileOk = await exists(join(root, 'config/profile.yml'));
 check(profileOk ? 'pass' : 'warn', '需求画像 config/profile.yml',
   profileOk ? '' : '缺失 — 先运行 /house-ops intake');
 
-// 4. 数据一致性：watchlist 编号 vs reports/
+// 4. 数据一致性：watchlist 编号 vs reports/（行解析走共享 parseWatchlist，含作废行）
 const reportsDir = join(root, 'reports');
 const reportNums = new Set();
 for (const f of await readdir(reportsDir).catch(() => [])) {
@@ -120,16 +114,9 @@ for (const f of await readdir(reportsDir).catch(() => [])) {
   if (m && f.endsWith('.md')) reportNums.add(m[1]);
 }
 const watchlistPath = join(root, 'data/watchlist.md');
-let orphanRows = [];
 if (await exists(watchlistPath)) {
-  const lines = (await readFile(watchlistPath, 'utf8')).split('\n');
-  for (const line of lines) {
-    if (!line.startsWith('|') || line.includes('---') || line.includes('编号')) continue;
-    const cells = line.split('|').map(c => c.trim()).filter(Boolean);
-    const no = cells[0];
-    if (no && !/^\d{3}$/.test(no)) continue;
-    if (no && !reportNums.has(no)) orphanRows.push(`${no}（无对应报告）`);
-  }
+  const rows = await parseWatchlist(watchlistPath, { includeVoid: true });
+  const orphanRows = rows.filter((r) => !reportNums.has(r.no)).map((r) => `${r.no}（无对应报告）`);
   check(orphanRows.length ? 'warn' : 'pass', 'watchlist 一致性',
     orphanRows.length ? `异常行: ${orphanRows.join('; ')}` : 'watchlist 与报告编号/状态一致');
 } else {
@@ -148,7 +135,7 @@ for (const f of ['templates/policy-notes.cn.yml', 'templates/policy-notes.eu.yml
   } catch {}
 }
 
-// 6. scan schema 一致性：modes/scan.md（SoT 文本）与 _fields.mjs 导出的枚举断言
+// 6. scan schema 一致性：modes/scan.md（SoT 文本）与 lib/scan-record.mjs 导出的枚举断言
 try {
   const scanDoc = await readFile(join(root, 'modes/scan.md'), 'utf8');
   const missing = [
@@ -157,7 +144,7 @@ try {
     ...RELIABILITY,
     ...SCAN_STATUS,
   ].filter((token) => !scanDoc.includes(token));
-  check(missing.length ? 'fail' : 'pass', 'scan schema 一致性（scan.md ↔ _fields.mjs）',
+  check(missing.length ? 'fail' : 'pass', 'scan schema 一致性（scan.md ↔ lib/scan-record.mjs）',
     missing.length ? `scan.md 缺少 schema token: ${missing.join(', ')}` : '');
 } catch (err) {
   check('fail', 'scan schema 一致性', `读取失败: ${err.message}`);
@@ -199,16 +186,15 @@ try {
 }
 
 // 7. 市场覆盖：登记表与政策表必须成对，且画像里的 market.code 要落在已登记市场内
+// （登记表解析走共享 readOfficialSources；画像字段走共享 parseProfile，不再手抄正则）
 {
   const tplFiles = await readdir(join(root, 'templates')).catch(() => []);
-  const grab = (re) => tplFiles.map((f) => re.exec(f)?.[1]).filter(Boolean);
-  const regMarkets = grab(/^official-sources\.(.+)\.yml$/);
-  const polMarkets = grab(/^policy-notes\.(.+)\.yml$/);
+  const polMarkets = tplFiles.map((f) => /^policy-notes\.(.+)\.yml$/.exec(f)?.[1]).filter(Boolean);
+  const { files: regFiles, entries } = await readOfficialSources(root);
+  const regMarkets = regFiles.map((f) => REGISTRY_FILE_RE.exec(f)[1]);
   const codes = new Set(regMarkets);
-  for (const f of regMarkets) {
-    const text = await readFile(join(root, 'templates', `official-sources.${f}.yml`), 'utf8').catch(() => '');
-    // 条目既可能是 `- market: uk`（列表起始行）也可能是 `  market: uk`（缩进键）
-    for (const m of text.matchAll(/^\s*(?:-\s+)?market:\s*"?([a-z]{2})"?\s*(?:#.*)?$/gm)) codes.add(m[1]);
+  for (const e of entries) {
+    for (const m of String(e.market ?? '').split(',')) if (/^[a-z]{2}$/.test(m.trim())) codes.add(m.trim());
   }
   const unpaired = regMarkets.filter((m) => !polMarkets.includes(m));
   check(regMarkets.length && !unpaired.length ? 'pass' : 'warn', '市场覆盖',
@@ -217,8 +203,8 @@ try {
       : '未发现 official-sources.<market>.yml');
 
   if (profileOk) {
-    const txt = await readFile(join(root, 'config/profile.yml'), 'utf8').catch(() => '');
-    const mc = /^ {2}code:\s*"?([a-z]{2})"?\s*(?:#.*)?$/m.exec(txt)?.[1];
+    const profile = parseProfile(await readFile(join(root, 'config/profile.yml'), 'utf8').catch(() => ''));
+    const mc = profile?.market?.code ?? null;
     check(mc && codes.has(mc) ? 'pass' : 'warn', `画像市场码 ${mc ?? '未设置'}`,
       mc ? (codes.has(mc) ? '' : `不在已登记市场内（${[...codes].sort().join(', ')}）`) : 'config/profile.yml 未设 market.code — 跑 /house-ops intake');
   }

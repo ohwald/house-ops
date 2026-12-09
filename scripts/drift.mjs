@@ -7,34 +7,27 @@
 // 不传 --goal / --walk-away 时从 config/profile.yml 读。只读 reports/ 与 data/watchlist.md，
 // 不修改任何画像、关注清单或状态文件（ADR-0001）；信号只用于决定是否提问，不进评分。
 
-import { readFile, readdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { collectReports, parseWatchlist } from './lib/data.mjs';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { loadWorkspaceData } from './lib/data.mjs';
 import { parseProfile } from './lib/profile.mjs';
 import { buildObservations, detectDrift, shouldReconfirm, reconfirmPrompt } from './lib/drift.mjs';
+import { flag, resolveRoot } from './lib/cli.mjs';
 
 const args = process.argv.slice(2);
-const flag = (name) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[i + 1] : undefined;
-};
-
-const root = flag('root') ?? join(dirname(fileURLToPath(import.meta.url)), '..');
-const profileText = await readFile(join(root, 'config', 'profile.yml'), 'utf8').catch(() => '');
+const root = resolveRoot(import.meta.url, args);
+const { reports, watchlist: watchRows, rawProfile: profileText } = await loadWorkspaceData(root);
 const profile = parseProfile(profileText);
 
-const goal = flag('goal') ?? profile?.intent?.primary_goal ?? '';
-const walkAwayRaw = flag('walk-away') ?? profile?.budget?.walk_away_wan ?? null;
-const minStreakRaw = flag('min-streak');
-const nearRatioRaw = flag('near-ratio');
+const goal = flag(args, 'goal') ?? profile?.intent?.primary_goal ?? '';
+const walkAwayRaw = flag(args, 'walk-away') ?? profile?.budget?.walk_away_wan ?? null;
+const minStreakRaw = flag(args, 'min-streak');
+const nearRatioRaw = flag(args, 'near-ratio');
 const thresholds = {
-  ...(minStreakRaw === undefined ? {} : { min_streak: Number(minStreakRaw) }),
-  ...(nearRatioRaw === undefined ? {} : { budget_near_ratio: Number(nearRatioRaw) }),
+  ...(minStreakRaw === null ? {} : { min_streak: Number(minStreakRaw) }),
+  ...(nearRatioRaw === null ? {} : { budget_near_ratio: Number(nearRatioRaw) }),
 };
 
-const reports = await collectReports(join(root, 'reports'));
-const watchRows = (await parseWatchlist(join(root, 'data', 'watchlist.md'))) ?? [];
 const noteFiles = await readdir(join(root, 'data', 'notes')).catch(() => []);
 const observations = buildObservations(reports, watchRows);
 const r = detectDrift({

@@ -23,8 +23,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, readdir, stat, mkdir, rm, writeFile, rename } from 'node:fs/promises';
 import { join, dirname, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildPackage } from './package-skill.mjs';
+import { parseFrontmatter } from '../scripts/lib/frontmatter.mjs';
+
+export { parseFrontmatter };
 
 const run = promisify(execFile);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,18 +35,6 @@ const STAGE = join(ROOT, '.workbuddy/tmp/workbuddy/house-ops');
 const DIST = join(ROOT, 'dist');
 const MAX_ZIP_BYTES = 3 * 1024 * 1024;
 const REQUIRED = ['name', 'display_name', 'display_name_en', 'description', 'description_zh', 'description_en', 'version', 'author'];
-
-// frontmatter 只需要顶层标量；块标量（>-）只判键存在，不解析值
-function parseFrontmatter(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!m) return null;
-  const out = {};
-  for (const line of m[1].split('\n')) {
-    const kv = /^([a-z][a-z0-9_-]*):(.*)$/i.exec(line);
-    if (kv) out[kv[1]] = kv[2].trim().replace(/^["']|["']$/g, '');
-  }
-  return out;
-}
 
 const TEXT_EXT = new Set(['.md', '.mjs', '.js', '.ts', '.yml', '.yaml', '.json', '.txt', '.html', '.sh', '.py']);
 
@@ -59,7 +50,7 @@ const UPLIFT = [
   { from: 'templates/actions', to: 'templates' },
 ];
 
-async function flattenLayout(stage) {
+export async function flattenLayout(stage) {
   for (const { from, to } of UPLIFT) {
     const src = join(stage, from);
     const entries = await readdir(src, { withFileTypes: true }).catch(() => null);
@@ -90,7 +81,7 @@ async function flattenLayout(stage) {
 
 // 压平之后引用必须跟着改，否则装上去 import 直接断。
 // 顺序有讲究：先改带文件名的 markets 引用，再改裸目录；代码 import 先于文档路径。
-async function rewriteRefs(stage) {
+export async function rewriteRefs(stage) {
   const files = (await readdir(stage, { recursive: true })).filter((f) => TEXT_EXT.has(extname(f)));
   let touched = 0;
   for (const rel of files) {
@@ -115,7 +106,7 @@ async function rewriteRefs(stage) {
 }
 
 // 改写是否漏了，不靠肉眼看：把所有相对 import 解析一遍，缺文件就报错。
-async function assertImportsResolve(stage) {
+export async function assertImportsResolve(stage) {
   const files = (await readdir(stage, { recursive: true })).filter((f) => f.endsWith('.mjs') || f.endsWith('.js'));
   const broken = [];
   for (const rel of files) {
@@ -199,4 +190,7 @@ async function main() {
   3. 提交审核 → 通过后状态是「待发布」，必须再点一次「公开发布」才进市场。`);
 }
 
-main().catch((e) => { console.error('⛔', e.message); process.exitCode = 1; });
+// 只有直接执行才打包；被 import（如测试）时只暴露上面的纯函数，不产生副作用
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => { console.error('⛔', e.message); process.exitCode = 1; });
+}

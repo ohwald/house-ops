@@ -2,7 +2,7 @@
 //（{城市}.lianjia.com / {城市}.ke.com，城市子域名如 sh/bj/gz），字段清单与成交页同源。
 // `_` 前缀 = 共享工具，不会被注册表当作平台模块加载。
 
-import { COMMON_LISTING_FIELDS } from './_fields.mjs';
+import { COMMON_LISTING_FIELDS } from '../scripts/lib/scan-record.mjs';
 import { liftMobileCity } from './_registry.mjs';
 
 export function makeKeGroup({ id, name, domain, groupNote }) {

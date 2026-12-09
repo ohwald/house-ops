@@ -1,7 +1,8 @@
-// _fields.mjs — 扫描记录的字段契约与数值归一化（scripts/scan.mjs 与各平台模块共享）。
+// scan-record.mjs — 扫描记录的字段契约与数值归一化（scripts/scan.mjs 与各平台模块共享的领域核心）。
 // schema SoT：modes/scan.md 的「扫描记录 schema」节，键名变更需同步该文件。
 // 依赖：零依赖（Node ≥18）。
 
+import { STALE_DAYS } from './data.mjs';
 export const SCAN_SCHEMA = 'house-ops.scan/1';
 
 // page_type 枚举以本文件为 SoT；modes/scan.md 的 schema 节与之一致（doctor 断言）
@@ -137,13 +138,27 @@ export function normalizeRecord(raw) {
   return { record: rec, warnings };
 }
 
+// ---------- 身份归一化（唯一实现：指纹匹配 / 趋势分组 / 快照检索共用） ----------
+
+// 小区名归一：剥离空白/全半角括号/间隔号，小写——同一小区跨平台写法差异不产生伪实体
+export function normCommunity(s) {
+  return String(s ?? '').replace(/[\s（）()·、]/g, '').toLowerCase();
+}
+
+// 追踪键：platform:listing_id（缺 listing_id 时退回 platform:url）
+export function historyKey(rec) {
+  if (rec?.platform && rec?.listing_id) return `${rec.platform}:${rec.listing_id}`;
+  if (rec?.platform && rec?.url) return `${rec.platform}:${rec.url}`;
+  return rec?.community || 'unknown';
+}
+
 // ---------- 房源实体（跨平台/重挂关联）：指纹匹配 + 实体级历史 ----------
 
 // 物理房屋身份 = 小区 + 面积 + 户型 + 总楼层 + 朝向 + 年代。
 // 挂牌 ID/平台/价格/核验码不是身份——房东下架重挂（换 ID/换平台）后它们全变。
 export function listingFingerprint(rec) {
   const L = rec?.listing ?? {};
-  const normCommunity = String(rec?.community ?? '').replace(/[\s（）()·、]/g, '').toLowerCase();
+  const community = normCommunity(rec?.community);
   const area = Number.isFinite(L.area_sqm) ? Math.round(L.area_sqm * 10) / 10 : null;
   const lm = String(L.layout ?? '').match(/(\d+)室(\d+)?厅?/);
   const fm = String(L.floor ?? '').match(/共(\d+)层/);
@@ -151,7 +166,7 @@ export function listingFingerprint(rec) {
     .sort((a, b) => '东南西北'.indexOf(a) - '东南西北'.indexOf(b))
     .join('');
   return {
-    community: normCommunity || null,
+    community: community || null,
     area,
     rooms: lm ? Number(lm[1]) : null,
     halls: lm && lm[2] != null ? Number(lm[2]) : null,
@@ -214,7 +229,7 @@ export function matchRecord(record, existing) {
 
 // 实体级历史：把跨平台/跨挂牌键的同源记录归并到一套房子下。
 // 无法指纹化（缺小区或面积）的记录按 listing 键单独成实体，不丢弃。
-export function buildEntityHistory(records, { staleDays = 14, today = null } = {}) {
+export function buildEntityHistory(records, { staleDays = STALE_DAYS, today = null } = {}) {
   const now = today ?? new Date().toISOString().slice(0, 10);
   const groups = [];
   const recs = [...(records ?? [])].sort((a, b) => String(a.scanned_at ?? '').localeCompare(String(b.scanned_at ?? '')));
@@ -247,17 +262,19 @@ export function buildEntityHistory(records, { staleDays = 14, today = null } = {
       first_date: l.captures[0]?.date ?? '',
       last_date: l.captures[l.captures.length - 1]?.date ?? '',
     }));
+    // 价格点保留 unit-only 记录（只有单价的采集也是有效快照）；价差统计只看总价口径两端
     const pricePoints = g.records
-      .filter((r) => r.listing?.total_price_wan != null)
-      .map((r) => ({ date: String(r.scanned_at ?? ''), listing_key: historyKey(r), total_price_wan: r.listing.total_price_wan, unit_price: r.listing?.unit_price ?? null }))
+      .filter((r) => r.listing?.total_price_wan != null || r.listing?.unit_price != null)
+      .map((r) => ({ date: String(r.scanned_at ?? ''), listing_key: historyKey(r), total_price_wan: r.listing.total_price_wan ?? null, unit_price: r.listing?.unit_price ?? null }))
       .sort((a, b) => a.date.localeCompare(b.date));
     const allDates = g.records.map((r) => String(r.scanned_at ?? '')).sort();
     const lastDate = allDates[allDates.length - 1] ?? '';
     const daysSince = lastDate ? Math.max(0, Math.round((new Date(now) - new Date(lastDate)) / 86400000)) : null;
     const platforms = new Set(listings.map((l) => l.platform).filter(Boolean));
-    const firstPrice = pricePoints[0]?.total_price_wan ?? null;
-    const lastPrice = pricePoints[pricePoints.length - 1]?.total_price_wan ?? null;
-    const priceDelta = pricePoints.length >= 2 && firstPrice != null && lastPrice != null
+    const priced = pricePoints.filter((p) => p.total_price_wan != null);
+    const firstPrice = priced[0]?.total_price_wan ?? null;
+    const lastPrice = priced[priced.length - 1]?.total_price_wan ?? null;
+    const priceDelta = priced.length >= 2 && firstPrice != null && lastPrice != null
       ? Math.round((lastPrice - firstPrice) * 100) / 100
       : null;
     const last = g.records[g.records.length - 1];
@@ -288,84 +305,13 @@ export function buildEntityHistory(records, { staleDays = 14, today = null } = {
   return out;
 }
 
-// ---------- 价格历史与房东策略信号（跨时点扫描记录聚合，追加式） ----------
-
-// 追踪键：platform:listing_id（缺 listing_id 时退回 platform:url）
-export function historyKey(rec) {
-  if (rec?.platform && rec?.listing_id) return `${rec.platform}:${rec.listing_id}`;
-  if (rec?.platform && rec?.url) return `${rec.platform}:${rec.url}`;
-  return rec?.community || 'unknown';
-}
-
-// records: 扫描记录数组（同键多条 = 追加式历史）。staleDays: 实采时效阈值（天）。
-// 只读聚合，不修改输入。输出每键时间线 + 摘要（价差/调价增量/带看增量/过期标记）——
-// 数值由脚本计算，"房东策略"的解读由 AI 基于这些数值输出并区分事实与推断。
-export function buildPriceHistory(records, { staleDays = 14, today = null } = {}) {
-  const byKey = new Map();
-  for (const rec of records ?? []) {
-    const key = historyKey(rec);
-    if (!byKey.has(key)) byKey.set(key, []);
-    byKey.get(key).push(rec);
-  }
-  const now = today ?? new Date().toISOString().slice(0, 10);
-  const out = [];
-  for (const [key, recs] of byKey) {
-    const caps = recs
-      .map((r) => ({
-        date: String(r.scanned_at ?? ''),
-        total_price_wan: r.listing?.total_price_wan ?? null,
-        unit_price: r.listing?.unit_price ?? null,
-        viewings_30d: r.listing?.viewings_30d ?? null,
-        price_change_count: r.listing?.price_change_count ?? null,
-        community: r.community ?? '',
-        district: r.district ?? '',
-      }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-    if (!caps.length) continue;
-    const first = caps[0];
-    const last = caps[caps.length - 1];
-    const multi = caps.length >= 2; // 单次采集无从比较变化，增量一律 null
-    const daysSince = last.date
-      ? Math.max(0, Math.round((new Date(now) - new Date(last.date)) / 86400000))
-      : null;
-    const priceDelta = (multi && first.total_price_wan != null && last.total_price_wan != null)
-      ? Math.round((last.total_price_wan - first.total_price_wan) * 100) / 100
-      : null;
-    out.push({
-      key,
-      community: last.community,
-      district: last.district,
-      captures: caps,
-      summary: {
-        capture_count: caps.length,
-        first_date: first.date,
-        last_date: last.date,
-        days_since_last_capture: daysSince,
-        stale: daysSince == null ? true : daysSince > staleDays,
-        price_delta_wan: priceDelta,
-        price_delta_pct: (priceDelta != null && first.total_price_wan)
-          ? Math.round((priceDelta / first.total_price_wan) * 1000) / 10
-          : null,
-        viewings_30d_delta: (multi && first.viewings_30d != null && last.viewings_30d != null)
-          ? last.viewings_30d - first.viewings_30d
-          : null,
-        price_change_count_delta: (multi && first.price_change_count != null && last.price_change_count != null)
-          ? last.price_change_count - first.price_change_count
-          : null,
-      },
-    });
-  }
-  out.sort((a, b) => (b.summary.days_since_last_capture ?? 9999) - (a.summary.days_since_last_capture ?? 9999));
-  return out;
-}
-
 // ---------- 真实性验证（verifyAuthenticity：把本会话实战验真方法固化为判定表） ----------
 //
 // 方法论来源（2026-09 实战事故 001/008/009 与解例 011）：
 //   C1 URL 实访          capture.url_verified === false → void（重定向占位符）
 //   C2 小区存在性        evidence.community_exists === false → void（小区库零命中）
 //   C3 挂牌存在性        evidence.listing_seen_in_source === false → void（参数组合在源站不存在）
-//   C4 价格 vs 小区均价  |偏差|>20% → suspect；>10% → warn（below/above 纪律）
+//   C4 价格 vs 小区均价  |偏差|>15% → fail；>5% → warn（below/above 纪律）
 //   C5 单价一致性        normalize 已查（此处只引用 warnings 外的 listing 自洽）
 //   C6 满五 vs 上次交易  房屋年限含「满五」且上次交易距今 <5 年 → conflict（虚标）
 //   C7 权属/混居         社区权属含动迁+无政府反证 → warn（带看/产调必核）；
@@ -373,7 +319,29 @@ export function buildPriceHistory(records, { staleDays = 14, today = null } = {}
 // provenance 建议：C2/C3 fail → void；C1 fail 或 C6 conflict → suspect；
 //            其余全 pass 且核心证据齐 → verified；证据缺失 → suspect（未经交叉验证不予相信）。
 
-const finite_ = (v) => Number.isFinite(v);
+// 单价 vs 小区均价的偏差判定（唯一实现；verifyAuthenticity C4 与 analyze 的价格发现共用）。
+// 缺均价/缺单价/均价非正 → null；否则 { deviation_pct, status }（>15 fail / >5 warn / 其余 pass）。
+export function assessPriceDeviation(unitPrice, communityAverage) {
+  if (!Number.isFinite(communityAverage) || communityAverage <= 0 || !Number.isFinite(unitPrice)) return null;
+  const deviation_pct = Math.round(((unitPrice - communityAverage) / communityAverage) * 1000) / 10;
+  const status = Math.abs(deviation_pct) > 15 ? 'fail' : Math.abs(deviation_pct) > 5 ? 'warn' : 'pass';
+  return { deviation_pct, status };
+}
+
+// analyze 风格的价格发现（价格维：挂牌单价 vs 小区均价，below/above 分带）。
+// 无效输入 → []（不虚构结论）。分带：≤-15% bad（先查结构性原因）；-15~-5% good（议价空间）；
+// ±5% 内 ok（贴近均价）；5~15% warn（以均价为锚议价）；>15% bad（明显虚高）。
+export function priceDeviationFindings(record, evidence = {}) {
+  const dev = assessPriceDeviation(record?.listing?.unit_price, evidence?.community_avg_unit_price);
+  if (!dev) return [];
+  const pct = dev.deviation_pct;
+  const abs = Math.abs(pct);
+  if (pct <= -15) return [{ level: 'bad', title: `挂牌低于小区均价 ${abs}%`, detail: '先查结构性原因（混居折价/户型缺陷/急售），确认前不视为捡漏' }];
+  if (pct <= -5) return [{ level: 'good', title: `挂牌低于小区均价 ${abs}%`, detail: '有议价与价值空间' }];
+  if (pct < 5) return [{ level: 'ok', title: `挂牌贴近小区均价（${pct > 0 ? '+' : ''}${pct}%）`, detail: '' }];
+  if (pct <= 15) return [{ level: 'warn', title: `挂牌高于小区均价 ${abs}%`, detail: '议价以均价为锚' }];
+  return [{ level: 'bad', title: `挂牌高于小区均价 ${abs}%`, detail: '明显虚高，需核实' }];
+}
 
 export function verifyAuthenticity(record, evidence = {}) {
   const checks = [];
@@ -399,21 +367,20 @@ export function verifyAuthenticity(record, evidence = {}) {
   else add('listing', '挂牌存在性', 'unknown', '未对照真实在售列表');
 
   // C4 价格 vs 小区均价
-  const avg = evidence.community_avg_unit_price;
-  if (finite_(avg) && avg > 0 && finite_(L.unit_price)) {
-    const dev = Math.round(((L.unit_price - avg) / avg) * 1000) / 10;
-    if (Math.abs(dev) > 20) add('price_vs_avg', '价格 vs 小区均价', 'fail', `偏差 ${dev}%——远超市场带，真实性高度存疑`);
-    else if (Math.abs(dev) > 10) add('price_vs_avg', '价格 vs 小区均价', 'warn', `偏差 ${dev}%——按 below/above 纪律先查原因`);
-    else add('price_vs_avg', '价格 vs 小区均价', 'pass', `偏差 ${dev}%，贴近小区均价`);
+  const dev = assessPriceDeviation(L.unit_price, evidence.community_avg_unit_price);
+  if (dev) {
+    if (dev.status === 'fail') add('price_vs_avg', '价格 vs 小区均价', 'fail', `偏差 ${dev.deviation_pct}%——远超市场带，真实性高度存疑`);
+    else if (dev.status === 'warn') add('price_vs_avg', '价格 vs 小区均价', 'warn', `偏差 ${dev.deviation_pct}%——按 below/above 纪律先查原因`);
+    else add('price_vs_avg', '价格 vs 小区均价', 'pass', `偏差 ${dev.deviation_pct}%，贴近小区均价`);
   } else add('price_vs_avg', '价格 vs 小区均价', 'unknown', '缺小区均价或本套单价');
 
   // C5 单价一致性
-  const implied = finite_(L.total_price_wan) && finite_(L.area_sqm) && L.area_sqm > 0
+  const implied = Number.isFinite(L.total_price_wan) && Number.isFinite(L.area_sqm) && L.area_sqm > 0
     ? Math.round((L.total_price_wan * 10000) / L.area_sqm) : null;
-  if (implied != null && finite_(L.unit_price)) {
-    const dev = Math.abs(implied - L.unit_price) / L.unit_price;
-    add('unit_consistency', '单价一致性（总价/面积）', dev > 0.05 ? 'fail' : 'pass',
-      dev > 0.05 ? `页面 ${L.unit_price} vs 推导 ${implied}，偏差 ${(dev * 100).toFixed(1)}%` : `${L.unit_price} 元/㎡ 自洽`);
+  if (implied != null && Number.isFinite(L.unit_price)) {
+    const d = Math.abs(implied - L.unit_price) / L.unit_price;
+    add('unit_consistency', '单价一致性（总价/面积）', d > 0.05 ? 'fail' : 'pass',
+      d > 0.05 ? `页面 ${L.unit_price} vs 推导 ${implied}，偏差 ${(d * 100).toFixed(1)}%` : `${L.unit_price} 元/㎡ 自洽`);
   } else add('unit_consistency', '单价一致性（总价/面积）', 'unknown', '缺少单价或面积');
 
   // C6 满五 vs 上次交易
@@ -439,9 +406,8 @@ export function verifyAuthenticity(record, evidence = {}) {
 
   // ── provenance 建议判定 ──
   const byId = Object.fromEntries(checks.map((c) => [c.id, c]));
-  const coreFail = ['community', 'listing'].some((k) => byId[k].status === 'fail');
   const anyFail = checks.some((c) => c.status === 'fail');
-  const evidenceUsed = [ce, ls, avg, co].some((v) => v != null && v !== '') || gov != null;
+  const evidenceUsed = [ce, ls, evidence.community_avg_unit_price, co].some((v) => v != null && v !== '') || gov != null;
   let provenance;
   if (byId.community.status === 'fail' || byId.listing.status === 'fail') provenance = 'void';
   else if (byId.url.status === 'fail' || byId.fullfive.status === 'fail' || byId.price_vs_avg.status === 'fail') provenance = 'suspect';
