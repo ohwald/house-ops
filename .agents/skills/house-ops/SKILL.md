@@ -26,7 +26,7 @@ examples_en:
   - "Evaluate this listing: <paste a listing URL>"
   - "Is this worth a deep look? Triage it first"
   - "Compare 003 and 005 — which fits me better"
-version: 0.3.1
+version: 0.3.2
 author: ohwald
 category: productivity
 arguments: mode
