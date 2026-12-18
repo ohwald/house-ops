@@ -192,10 +192,11 @@ These run without any agent involved:
 | `node scripts/reserve-report-num.mjs` | Atomically allocate the next report number (`001`, `002`, …) |
 | `node scripts/trend.mjs build` / `show <community>` | Weekly order-book marginal index per community from rescan history — honest `not_enough_data` during cold start |
 | `node scripts/rent.mjs --price <whole> --rent <whole/month>` | Price-to-rent ratio, static payback years, gross rental yield — listing-tier only, never a deal anchor |
+| `node scripts/score.mjs --facts <obs.json> [--profile <yml>]` | Six-dimension scores from a closed fact sheet — same sheet, same numbers |
 | `node scripts/drift.mjs` | Read-only direction-drift signals from reports & watchlist — never scores, never writes |
 | `npm run dashboard` | TUI console above |
 
-Wrappers exist for all of them: `npm run doctor`, `npm run selftest`, `npm run stats`, `npm run scan`, `npm run trend`, `npm run rent`, `npm run drift`, `npm run insight`, `npm run dashboard`.
+Wrappers exist for all of them: `npm run doctor`, `npm run selftest`, `npm run stats`, `npm run scan`, `npm run trend`, `npm run rent`, `npm run score`, `npm run drift`, `npm run insight`, `npm run dashboard`.
 
 ### Scanning & verification (`scripts/scan.mjs`)
 
@@ -232,6 +233,14 @@ Static listing-tier rental metrics: price-to-rent ratio (1:N), static payback ye
 
 ```bash
 node scripts/rent.mjs --price 4800000 --rent 8000 --as-of 2026-11-06
+```
+
+### Dimension scores (`scripts/score.mjs`)
+
+The 1–5 scores and the global score are this script's output (ADR-0006). Pass a JSON fact sheet of measurements and closed enums; `--profile` supplies constraints and ignores any `constraints` inside the JSON. Exit 0 prints the scores (a dimension may be `not_evaluated`); exit 2 means the sheet is illegal and there is no score. Trend and rent never enter the formula.
+
+```bash
+node scripts/score.mjs --facts observations.json --profile config/profile.yml
 ```
 
 ### Physical inference (`scripts/insight.mjs`)
@@ -406,7 +415,7 @@ house-ops output is AI-generated analysis for reference only — not investment,
 ## 它不是应用，是 agent 的执行层
 
 - **没有独立运行时**——你的 agent 就是运行时。无部署、无账号、无云端同步，数据只落在仓库的 `data/` 与 `reports/`。
-- **确定性工作交给脚本**——平台识别、价格归一化、成交交叉验证、真实性判定表、统计，全部是 Node ≥18 零依赖脚本，让 token 花在判断上而不是算术上。
+- **确定性工作交给脚本**——平台识别、价格归一化、成交交叉验证、真实性判定表、统计，以及六维 1–5 分，全部是 Node ≥18 零依赖脚本。token 花在核实事实上，不花在心算分数上。
 - **报告是纯文本**——每次评级落 `reports/{NNN}-{小区}-{日期}.md`（含 Machine Summary），TUI、`stats`、地图读的是同一份事实源。
 
 ## 安装
@@ -574,10 +583,11 @@ npm install && COLUMNS=90 node scripts/dashboard.mjs docs/examples/fixture
 | `node scripts/reserve-report-num.mjs` | 原子分配下一个报告编号（`001`、`002`…） |
 | `node scripts/trend.mjs build` / `show <小区>` | 周度盘口边际指数（来自复扫历史），冷启动期如实 `not_enough_data` |
 | `node scripts/rent.mjs --price <整额> --rent <整额/月>` | 租售比 / 静态回本年限 / 毛租金收益率，仅挂牌档、非成交锚点 |
+| `node scripts/score.mjs --facts <观测.json> [--profile <yml>]` | 按封闭事实表计算六维分数；同一张表得到同一组数 |
 | `node scripts/drift.mjs` | 只读的方向偏离信号（来自报告与关注清单），不评分、零写入 |
 | `npm run dashboard` | 上面的 TUI 操作台 |
 
-以上均有 npm 包装：`npm run doctor` / `selftest` / `stats` / `scan` / `trend` / `rent` / `drift` / `insight` / `dashboard`。
+以上均有 npm 包装：`npm run doctor` / `selftest` / `stats` / `scan` / `trend` / `rent` / `score` / `drift` / `insight` / `dashboard`。
 
 ### 扫描与验真（`scripts/scan.mjs`）
 
@@ -614,6 +624,14 @@ node scripts/drift.mjs --min-streak 5   # 阈值由 _custom.md 声明后以参�
 
 ```bash
 node scripts/rent.mjs --price 4800000 --rent 8000 --as-of 2026-11-06
+```
+
+### 六维评分（`scripts/score.mjs`）
+
+1–5 分和综合分只认这个脚本的输出（ADR-0006）。JSON 里只放实测数字和封闭枚举；带 `--profile` 时约束以画像为准，JSON 内的 `constraints` 被忽略。exit 0 是分数（某一维可以是 `not_evaluated`）；exit 2 是事实表不合法，没有分数。趋势和租售比不进公式。
+
+```bash
+node scripts/score.mjs --facts 观测.json --profile config/profile.yml
 ```
 
 ### 物理推算（`scripts/insight.mjs`）

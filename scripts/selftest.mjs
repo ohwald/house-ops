@@ -28,6 +28,7 @@ import { applyProfilePatchToYaml } from './lib/profile-patch.mjs';
 import { routeFor, INTENT_ROUTES } from './lib/intent-routing.mjs';
 import { detectDrift, DRIFT_THRESHOLDS, buildObservations, goalEvidenceMet, shouldReconfirm, reconfirmPrompt } from './lib/drift.mjs';
 import { rentYield, RENT_TIER } from './lib/rent-yield.mjs';
+import { scoreListing, constraintsFromProfile, resolveConstraints, SCORE_RULES } from './lib/score.mjs';
 import { renderMapHtml } from './lib/map-html.mjs';
 import { buildMapViewModel, normalizeCoord, normalizeGeoCache } from './lib/map-view-model.mjs';
 import { analyze } from './analysis.mjs';
@@ -1545,6 +1546,183 @@ eq('liftMobileCity（非移动端原样）', liftMobileCity('sh', 'ershoufang/1.
   has('既有实采时效提醒保持原样（未被叠加再确认）', /时效提醒/.test(watchlist) && !/再确认/.test(watchlist));
   const glossary = await readFile(join(ROOT, 'GLOSSARY.md'), 'utf8').catch(() => '');
   if (glossary) has('术语表含再确认', glossary.includes('**再确认**'));
+}
+
+// ---------- 六维评分公式（规则版本 1）：同一观测 → 同一分数 ----------
+
+{
+  const fit = {
+    city: '上海', total_range_wan: [400, 600], walk_away_wan: 650,
+    size_range_sqm: [90, 120], layout: '三居', commute_max_minutes: 40,
+    building_age_max: 20, elevator_required: true, school_weight: 'high',
+    target_districts: ['浦东'], primary_goal: 'owner_occupy',
+  };
+  const obs = {
+    city: '上海市', district: '浦东新区', total_price_wan: 580, area_sqm: 100,
+    layout: '三室两厅', commute_minutes: 36, age_years: 8, elevator: true,
+    floor_band: 'mid', layout_defect: 'none', mgmt: 'ordinary',
+    ask_unit_price: 50000, anchor_unit_price: 50000, anchor_tier: 'deal', anchor_n: 3,
+    metro_walk_m: 700, bus_walk_m: 200, school_catchment: 'match',
+    hospital_grade_a_km: 2, community_clinic_m: 400, daily_shop_m: 500, mall_km: 2,
+    park_walk_m: 400, nuisance: 'none', planning: 'concept_only',
+    title: 'clean', transfer: 'ok', accident: 'none_found', eligibility: 'ok',
+    degree_lock: 'none', tenure: 'ok', relocation_mix: 'no', orientation: '南北',
+  };
+  const scored = () => scoreListing({ constraints: fit, observations: obs });
+  const a = scored();
+  eq('满分画像：五维与综合分', [
+    a.ok, a.scores.score_fit, a.scores.score_price, a.scores.score_location,
+    a.scores.score_property, a.scores.score_risk, a.scores.score_global,
+    a.conclusion, a.hard_dq_hit, a.risk_tier, a.price_band, a.score_rules,
+  ], [true, 5, 4, 5, 4.5, 5, 4.7, 'strong_buy', false, 'low', 'near', SCORE_RULES]);
+  eq('同一观测重复计算，输出逐字相同', JSON.stringify(a), JSON.stringify(scored()));
+  const withNoise = scoreListing({
+    constraints: fit,
+    observations: { ...obs, temperature: 'hot', narrative: '感觉很好' },
+  });
+  eq('趋势和印象字段不进分数', withNoise.scores, a.scores);
+  has('价格 trace 带 0bp', a.trace.price.some(t => t.code === 'premium' && t.detail.startsWith('0bp')));
+  has('学区 high 对口是 +1 而不是模型权重', a.trace.fit.some(t => t.code === 'school' && t.delta === 1));
+
+  const rounded = scoreListing({
+    constraints: fit,
+    observations: {
+      ...obs, mgmt: 'branded', mgmt_brand: '万物云',
+      metro_walk_m: undefined, bus_walk_m: undefined, school_catchment: undefined,
+      hospital_grade_a_km: undefined, community_clinic_m: undefined, daily_shop_m: undefined,
+      mall_km: undefined, park_walk_m: undefined, nuisance: undefined, planning: undefined,
+    },
+  });
+  eq('四维平均 4.75 按 Math.round 进到 4.8，Location 未评', [
+    rounded.scores.score_location, rounded.scores.score_property, rounded.scores.score_global, rounded.global_inputs,
+  ], ['not_evaluated', 5, 4.8, ['fit', 'price', 'property', 'risk']]);
+
+  const dq = scoreListing({ constraints: fit, observations: { ...obs, total_price_wan: 700 } });
+  eq('超过 walk-away：维度分仍算出，综合分封顶 2.5', [
+    dq.scores.score_fit, dq.scores.score_global, dq.conclusion, dq.hard_dq_hit, dq.hard_dq_reasons.includes('over_walk_away'),
+  ], [1, 2.5, 'pass', true, true]);
+  const thin = scoreListing({ constraints: { walk_away_wan: 650 }, observations: { total_price_wan: 700 } });
+  eq('硬否决但已评维度不足 3 个 → 综合分仍是 2.5', [thin.scores.score_global, thin.global_inputs], [2.5, ['fit']]);
+
+  const band = (ask, anchor, tier, n) => scoreListing({
+    constraints: {},
+    observations: { ask_unit_price: ask, anchor_unit_price: anchor, anchor_tier: tier, anchor_n: n },
+  });
+  eq('溢价档边界与挂牌/单样本封顶 4', [
+    band(9200, 10000, 'deal', 3).scores.score_price,
+    band(9201, 10000, 'deal', 3).scores.score_price,
+    band(10300, 10000, 'deal', 3).scores.score_price,
+    band(10301, 10000, 'deal', 3).scores.score_price,
+    band(10800, 10000, 'deal', 3).scores.score_price,
+    band(10801, 10000, 'deal', 3).scores.score_price,
+    band(11500, 10000, 'deal', 3).scores.score_price,
+    band(11501, 10000, 'deal', 3).scores.score_price,
+    band(9000, 10000, 'listing', 5).scores.score_price,
+    band(9000, 10000, 'deal', 1).scores.score_price,
+    band(9000, 10000, 'deal', undefined).scores.score_price,
+    band(9000, 10000, 'listing', 5).price_band,
+  ], [5, 4.5, 4, 3, 3, 2, 2, 1, 4, 4, 4, 'deep_discount']);
+  eq('无锚点不估算', scoreListing({ constraints: {}, observations: { anchor_tier: 'none', ask_unit_price: 50000 } }).scores.score_price, 'not_evaluated');
+
+  const fitOnly = (constraints, observations) => scoreListing({ constraints, observations }).scores.score_fit;
+  eq('面积 10% 边界', [
+    fitOnly({ size_range_sqm: [100, 100] }, { area_sqm: 110 }),
+    fitOnly({ size_range_sqm: [100, 100] }, { area_sqm: 111 }),
+  ], [2.5, 2]);
+  eq('通勤 1.2 倍边界', [
+    fitOnly({ commute_max_minutes: 40 }, { commute_minutes: 40 }),
+    fitOnly({ commute_max_minutes: 40 }, { commute_minutes: 48 }),
+    fitOnly({ commute_max_minutes: 40 }, { commute_minutes: 49 }),
+  ], [3.5, 2.5, 2]);
+  eq('不可让步的通勤负向升级为硬否决', scoreListing({
+    constraints: { commute_max_minutes: 40, cannot_compromise: ['通勤上限'] },
+    observations: { commute_minutes: 49 },
+  }).hard_dq_reasons, ['cannot_compromise']);
+  eq('三甲 3 km 边界', [
+    fitOnly({ hospital_need: 'grade_a' }, { hospital_grade_a_km: 3 }),
+    scoreListing({ constraints: { hospital_need: 'grade_a' }, observations: { hospital_grade_a_km: 3.1 } }).hard_dq_reasons,
+  ], [3.5, ['hospital']]);
+  eq('行动不便且无电梯 → 硬否决', scoreListing({
+    constraints: { mobility_limited: true }, observations: { elevator: false },
+  }).hard_dq_reasons, ['elevator']);
+  eq('剩余租期低于下限 → 硬否决；刚好达到则只记已核对', [
+    scoreListing({ constraints: { min_lease_years: 80 }, observations: { remaining_lease_years: 79 } }).hard_dq_reasons,
+    scoreListing({ constraints: { min_lease_years: 80 }, observations: { remaining_lease_years: 80 } }).scores.score_fit,
+  ], [['lease'], 3]);
+  eq('自由文本硬需求：unmet 否决，未核实不加分也不否决', [
+    scoreListing({ constraints: { must_have: ['能停车'] }, observations: { must_have_status: { '能停车': 'unmet' } } }).hard_dq_hit,
+    scoreListing({ constraints: { must_have: ['能停车'] }, observations: {} }).scores.score_fit,
+  ], [true, 'not_evaluated']);
+  eq('排除回迁且混居坐实 → 硬否决', scoreListing({
+    constraints: { exclude: ['回迁混居'] }, observations: { relocation_mix: 'yes' },
+  }).hard_dq_reasons, ['exclude_mix']);
+
+  eq('顶楼相对「不顶楼」', scoreListing({
+    constraints: { floor_preference: '不顶楼' },
+    observations: { age_years: 8, floor_band: 'top', layout_defect: 'none' },
+  }).scores.score_property, 3);
+  eq('要南北但朝东', scoreListing({
+    constraints: { orientation_preference: '南北通透' },
+    observations: { age_years: 8, layout_defect: 'none', orientation: '东' },
+  }).trace.property.find(t => t.code === 'orientation').delta, -0.5);
+
+  const riskClean = { transfer: 'ok', accident: 'none_found', eligibility: 'ok', title: 'clean' };
+  eq('学位锁定：教育主诉求否决 Fit，Risk 只减 1 分', (() => {
+    const r = scoreListing({
+      constraints: { primary_goal: 'education' },
+      observations: { ...riskClean, degree_lock: 'blocked' },
+    });
+    return [r.scores.score_fit, r.scores.score_risk, r.scores.score_global, r.risk_tier];
+  })(), [1, 4, 2.5, 'low']);
+  eq('学位锁定但学区不重要 → 不硬否决', scoreListing({
+    constraints: { primary_goal: 'owner_occupy', school_weight: 'none' },
+    observations: { ...riskClean, degree_lock: 'blocked' },
+  }).hard_dq_hit, false);
+  eq('产权四项缺 title → Risk 封顶 3', scoreListing({
+    constraints: {},
+    observations: { transfer: 'ok', accident: 'none_found', eligibility: 'ok' },
+  }).scores.score_risk, 3);
+  eq('查封：Risk = 1，综合分 2.5', (() => {
+    const r = scoreListing({ constraints: {}, observations: { title: 'seized' } });
+    return [r.scores.score_risk, r.scores.score_global, r.risk_tier, r.conclusion];
+  })(), [1, 2.5, 'high', 'pass']);
+  eq('空观测不出分', scoreListing({ constraints: {}, observations: {} }).scores.score_global, 'not_evaluated');
+
+  eq('非法枚举拒绝出分', scoreListing({
+    constraints: {}, observations: { layout_defect: 'weird', age_years: 8, elevator: true },
+  }).ok, false);
+  eq('单价数量级不一致拒绝出分', scoreListing({
+    constraints: {},
+    observations: { ask_unit_price: 5, anchor_unit_price: 50000, anchor_tier: 'deal', anchor_n: 2 },
+  }).errors, ['observations.unit_mismatch']);
+  eq('品牌物业不在名单上拒绝出分', scoreListing({
+    constraints: {},
+    observations: { mgmt: 'branded', mgmt_brand: '邻居物业', age_years: 8, elevator: true },
+  }).errors, ['observations.mgmt_brand']);
+
+  const yaml = [
+    'buyer:', '  city: 杭州', '  commute_max_minutes: 45', '  commute_by_metro: true',
+    'preferences:', '  school_district_weight: high', '  elevator_required: true',
+    '  floor_preference: 不顶楼', '  exclude: [商办公寓, 回迁混居]',
+    'weights:', '  cannot_compromise: [通勤上限, 电梯]',
+    'family:', '  elderly:', '    mobility_limited: false', '    hospital_need: grade_a',
+  ].join('\n');
+  const parsed = constraintsFromProfile(yaml);
+  eq('画像抽取评分约束', [
+    parsed.city, parsed.commute_max_minutes, parsed.commute_by_metro, parsed.school_weight,
+    parsed.elevator_required, parsed.floor_preference, parsed.hospital_need, parsed.mobility_limited,
+    parsed.exclude, parsed.cannot_compromise, parsed._errors,
+  ], ['杭州', 45, true, 'high', true, '不顶楼', 'grade_a', false, ['商办公寓', '回迁混居'], ['通勤上限', '电梯'], []]);
+  const locked = resolveConstraints('budget:\n  walk_away_wan: 100\n', { walk_away_wan: 999 });
+  eq('画像 walk-away 覆盖 JSON 里写松的约束', scoreListing({
+    constraints: locked, observations: { total_price_wan: 150 },
+  }).hard_dq_reasons, ['over_walk_away']);
+
+  const shared = await readFile(join(ROOT, 'modes', '_shared.md'), 'utf8');
+  const evaluate = await readFile(join(ROOT, 'modes', 'evaluate.md'), 'utf8');
+  has('评分公式声明算术平均与禁止手写', /已评维度的算术平均/.test(shared) && /禁止手写/.test(shared));
+  has('旧口径「不是算术平均」已撤下', !/不是算术平均/.test(shared));
+  has('evaluate 要求运行 score.mjs', /scripts\/score\.mjs/.test(evaluate) && /禁止手写/.test(evaluate));
 }
 
 console.log(failed ? `\n⛔ ${failed} 项失败` : '\n✅ selftest 全部通过');

@@ -38,7 +38,7 @@
 | `config/profile.example.yml` | 画像模板（含 `family:` 家庭结构段、`intent:` 意图分型段与 `market:` 多市场段） |
 | `templates/` | 政策数据表 `policy-notes.{cn,eu,apac}.yml`、合同走查 `contract-checklist.cn.yml`、政务数据源登记 `official-sources.{cn,eu,apac}.yml` |
 | `scrapers/*.mjs` | 房源平台扫描模板（career-ops providers 模式：一平台一模块 + `_registry` 文件系统注册表；贝壳/链家/安居客/我爱我家/房天下，零依赖） |
-| `scripts/*.mjs` | 确定性操作：报告编号原子分配、环境自检、Machine Summary 统计、平台识别/扫描归一化/挂牌-成交交叉验证（零依赖，Node ≥18） |
+| `scripts/*.mjs` | 确定性操作：报告编号原子分配、环境自检、Machine Summary 统计、平台识别/扫描归一化/挂牌-成交交叉验证、六维评分（零依赖，Node ≥18） |
 
 **THE RULE**：当用户要求修改"我的需求/偏好/预算"时，写入 `modes/_profile.md` 或 `config/profile.yml`；当用户要求修改"流程/家规/评分口径"时，写入 `modes/_custom.md`。**永远不要**为用户个性化内容修改 `modes/_shared.md` 或其他系统层文件。
 
