@@ -96,7 +96,9 @@ preferences:
   nice_to_have: []             # 加分项
   exclude: []                  # 明确排除：小区/开发商/类型，如：[商办公寓, 回迁混居, 某某开发商]
 
-# 个性化权重（语义，供 Fit/Global 定性判断用，非算术系数）
+# 个性化约束（不是分数系数）。score.mjs 只把 cannot_compromise 里
+# 通勤/地铁/电梯/学区/预算/面积/户型/房龄/三甲 的关键词，在对应项已是负向时升级为硬否决。
+# 映射不到的短语不加减分。
 weights:
   can_compromise: []           # 可让步的维度/偏好，如：[装修, 面积下限]
   cannot_compromise: []        # 不可让步，如：[通勤上限, 电梯, 学区]

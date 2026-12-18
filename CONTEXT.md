@@ -24,6 +24,7 @@
 - **地图视图模型（Map View Model）**（`scripts/lib/map-view-model.mjs`）：纯函数合并报告/清单/意向/趋势，服务端统一归一坐标并先算决策再批量挂趋势；`map.mjs` 只负责 IO。
 - **物理评估核心**（`scripts/lib/physics.mjs`）：太阳高度、遮挡线、噪音衰减、GB 3096 分级与 Haversine 的纯函数唯一实现，供 insight/analysis/selftest 共用。
 - **决策分层（Decision Tier）**（`scripts/lib/decision.mjs`）：四档 pill（第一梯队/备选对照/高代价硬伤）、状态标签、地图标记档的唯一实现 = `decide()`；`conclusionLabel()` 是 conclusion 枚举的中文 SoT；`isUserExcluded()` 承载"备注 排除/弃购 = 用户一票否决"语义。真实性不改变分层，只在展示标签上合成（suspect/legacy → 待验真）。服务端（map-view-model.mjs）预计算 `decision` 字段下发，页面 JS 只渲染不判定。
+- **维度分（Dimension Score）**（`scripts/lib/score.mjs`）：六维 1–5 与综合分的唯一公式 = `scoreListing()`。输入是评分事实表（实测数字 + 封闭枚举），不是模型印象。综合分是已评维度的算术平均再经结构性封顶；趋势不进公式（ADR-0004）。规则版本记在 `score_rules`。
 - **effectiveProvenance**（`scripts/lib/data.mjs`）：真实性折叠唯一出口——优先级 watchlist 备注首标记 > 报告 Machine Summary `provenance` > legacy（按存疑对待，绝不静默升 verified）。⛔void 在 data 层（`collectReports`/`parseWatchlist`）下沉过滤，消费方不得重复实现或自行折叠。
 - **PROFILE_FIELDS**（`scripts/lib/profile.mjs`）：画像字段契约唯一声明——parse、update 与地图页表单收集/回填（经 map.html 注入表驱动）三方同源；update 返回 `{text, applied, missing, unknown}`，缺行与契约外键显式报错而非静默 no-op。
 - **平台 adapter**（`scrapers/*.mjs`）：一平台一模块，`detect()` 只回答 URL 语法与清单，不写 DOM 选择器；`_` 前缀为共享实现。

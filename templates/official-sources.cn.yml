@@ -22,6 +22,38 @@ sources:
     access: 免登录
     verify_before_use: true
     notes: 二手房成交频道的覆盖范围与时效需核实；部分数据仅公示至区级。
+  - city: 上海
+    name: 上海市教育考试院（ shmeea.edu.cn，中考录取分数线）
+    url: https://www.shmeea.edu.cn
+    data: [中考名额分配到区分数线, 中考名额分配到校分数线, 统一招生（1-15志愿）分数线]
+    granularity: [区级]
+    access: 免登录
+    verify_before_use: true
+    notes: 每年 7 月发布当年分数线，PDF 挂 cdn.shmeea.edu.cn；到校分数线按「初中×高中」逐条列示（按区发布、逐校可查），800 分制口径=学业考 750+综合素质评价 50；到校线是名额末位录取分，不是市重率/录取率，跨校比较看相对位置。2026-07-20 实采核过（闵行 2/310112.pdf、松江 2/310117.pdf）。
+  - city: 上海
+    name: 上海市政府义务教育招生划片公示（含各区页 mhqywjy）
+    url: https://www.shanghai.gov.cn/mhqywjy
+    data: [公办小学招生划片范围, 公办初中招生划片范围, 招生入学实施细则]
+    granularity: [小区级, 区级]
+    access: 免登录
+    verify_before_use: true
+    notes: 每年 4 月上旬印发当年划片，细到居委/弄——学区对口的最强口径（政务档）；学区事实引用必须带划片年份 as_of。2026-04-07 版（闵行）2026-12-17 实采核过。
+  - city: 上海
+    name: 松江区教育局（义务教育招生）
+    url: https://www.songjiang.gov.cn/govxxgk/SHSJ15
+    data: [公办初中对口范围, 招生入学实施方案, 招生政策问答]
+    granularity: [小区级, 区级]
+    access: 免登录
+    verify_before_use: true
+    notes: 对口范围细到居委；songjiang.gov.cn 证书链偶发异常导致抓取失败，失败时换 shanghai.gov.cn 镜像（cmsres 路径）。2025 版对口范围 2026-12-17 实采核过；2026 版待复核。
+  - city: 上海
+    name: 闵行区政府信息公开（招生计划与名额分配）
+    url: https://zwgk.shmh.gov.cn
+    data: [高中名额分配到校招生计划, 义务教育招生公告]
+    granularity: [区级]
+    access: 免登录
+    verify_before_use: true
+    notes: 到校招生计划（5 月发布，计划口径）与考试院分数线（7 月发布，结果口径）分开引用，不混排。
   - city: 北京
     name: 北京市住房和城乡建设委员会（房屋管理交易数据）
     url: https://zjw.beijing.gov.cn
