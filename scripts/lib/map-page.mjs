@@ -542,7 +542,9 @@ export const PAGE_SCRIPT = `    let houses = INITIAL_DATA.reports || [];
     function viewCurrentReport() {
       if (!currentSelectedHouse) return;
       const file = currentSelectedHouse.file;
-      showToast(file ? '报告文件: reports/' + file + '（让 agent 打开即可）' : '未找到报告文件名');
+      if (!file) { showToast('未找到报告文件名'); return; }
+      // 静态页面直接走相对路径：data/map.html → ../reports/<file>
+      window.open(encodeURI('../reports/' + file), '_blank');
     }
 
     function toggleCurrentHouseCompare() {
